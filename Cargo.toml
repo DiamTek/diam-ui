@@ -34,6 +34,9 @@ diam-shader-pack = { version = "0.1.0", path = "crates/diam-shader-pack" }
 [workspace.lints.rust]
 missing_docs = "warn"
 unused_must_use = "deny"
+dead_code = "deny"
+unused_imports = "deny"
+unused_variables = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }

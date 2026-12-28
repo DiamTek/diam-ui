@@ -40,11 +40,24 @@ jobs:
               sys.exit(1)
           PY
       - name: Install Rust nightly
-        run: rustup toolchain install nightly --component rustfmt clippy
+        run: rustup toolchain install nightly --component rustfmt --component clippy
       - name: Verify zero third-party runtime dependencies
         run: cargo tree --edges normal
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: |
+          python3 - <<'PY'
+          import pathlib, subprocess, sys
+          bad = []
+          for p in sorted(pathlib.Path('crates').rglob('*.rs')):
+              src = p.read_text(encoding='utf-8').replace('\r\n', '\n')
+              out = subprocess.check_output(['rustfmt', '--edition', '2024'], input=src, text=True, encoding='utf-8').replace('\r\n', '\n').rstrip('\r\n')
+              if src != out:
+                  bad.append(str(p))
+          if bad:
+              print('UNFORMATTED:', bad)
+              sys.exit(1)
+          print('OK: all .rs files formatted')
+          PY
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build documentation
@@ -68,7 +81,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust nightly
-        run: rustup toolchain install nightly --component rustfmt clippy
+        run: rustup toolchain install nightly --component rustfmt --component clippy
       - name: Run workspace tests
         run: cargo test --workspace
       - name: Build release examples
@@ -97,6 +110,8 @@ jobs:
       - name: Install Rust nightly and Android target
         run: rustup toolchain install nightly --target aarch64-linux-android
       - name: Check diam-ui for aarch64-linux-android
+        env:
+          RUSTFLAGS: -D warnings
         run: cargo check --target aarch64-linux-android -p diam-ui
 
   wasm-cross-check:
@@ -107,6 +122,8 @@ jobs:
       - name: Install Rust nightly and WASM target
         run: rustup toolchain install nightly --target wasm32-unknown-unknown
       - name: Check diam-ui for wasm32-unknown-unknown
+        env:
+          RUSTFLAGS: -D warnings
         run: cargo check --target wasm32-unknown-unknown -p diam-ui
 
   code-coverage:
@@ -123,7 +140,7 @@ jobs:
           rm -rf coverage && mkdir -p coverage
           LLVM_PROFDATA="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/ {print $2}')/bin/llvm-profdata"
           LLVM_COV="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/ {print $2}')/bin/llvm-cov"
-          RUSTFLAGS="-C instrument-coverage" LLVM_PROFILE_FILE="coverage/diam-ui-%p-%m.profraw" cargo test --workspace
+          RUSTFLAGS="-C instrument-coverage" LLVM_PROFILE_FILE="$PWD/coverage/diam-ui-%p-%m.profraw" cargo test --workspace
           "$LLVM_PROFDATA" merge -sparse coverage/diam-ui-*.profraw -o coverage/diam-ui.profdata
           mapfile -t BINS < <(find target/debug/deps -maxdepth 1 -type f -executable -name 'diam_ui*' ! -name '*.so' ! -name '*.rlib')
           OBJECTS=()
@@ -138,6 +155,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust nightly and Miri
-        run: rustup toolchain install nightly --component miri rust-src
+        run: rustup toolchain install nightly --component miri --component rust-src
       - name: Run Miri tests
         run: cargo +nightly miri test -p diam-ui-core

@@ -165,26 +165,49 @@ impl App {
     where
         F: FnOnce(&AppConfig) -> Vec<diam_ui_core::gpu_types::UiInstance>,
     {
-        use diam_ui_gpu::{FramePacket, GpuContext, RenderBackend};
-        use diam_ui_hal::{InputEvent, PlatformWindow, WindowConfig};
-
-        let win_cfg = WindowConfig {
-            title: self.config.title.clone(),
-            width: self.config.width,
-            height: self.config.height,
-            backdrop: self.config.backdrop,
-            resizable: true,
-        };
-
-        #[cfg(target_os = "windows")]
-        let mut window = diam_ui_hal::win32::Win32Window::new(&win_cfg)?;
-        #[cfg(target_os = "linux")]
-        let mut window = diam_ui_hal::x11::X11Window::new(&win_cfg)?;
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-        return Err(DiamUiError::PlatformInitFailed);
+        {
+            use diam_ui_gpu::RenderBackend;
+
+            let width = self.config.width.max(1);
+            let height = self.config.height.max(1);
+            let instances = root(&self.config);
+            let mut recorder = FlightRecorder::new();
+            let mut gpu = diam_ui_gpu::GpuContext::new(width, height, true)?;
+            let packet = diam_ui_gpu::FramePacket {
+                width,
+                height,
+                swapchain_image: 0,
+                instances,
+                glyphs: Vec::new(),
+            };
+            let stats = gpu.render_frame(&packet)?;
+            recorder.record(FlightFrame {
+                frame_index: 0,
+                frame_ms: stats.frame_ms,
+                dirty_tiles: u32::try_from(stats.dirty_tiles).unwrap_or(u32::MAX),
+            });
+            return Ok(recorder);
+        }
 
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
+            use diam_ui_gpu::{FramePacket, GpuContext, RenderBackend};
+            use diam_ui_hal::{InputEvent, PlatformWindow, WindowConfig};
+
+            let win_cfg = WindowConfig {
+                title: self.config.title.clone(),
+                width: self.config.width,
+                height: self.config.height,
+                backdrop: self.config.backdrop,
+                resizable: true,
+            };
+
+            #[cfg(target_os = "windows")]
+            let mut window = diam_ui_hal::win32::Win32Window::new(&win_cfg)?;
+            #[cfg(target_os = "linux")]
+            let mut window = diam_ui_hal::x11::X11Window::new(&win_cfg)?;
+
             let (mut width, mut height) = window.physical_size();
             let handle = window.native_handle();
             let mut gpu = GpuContext::new_with_handle(width.max(1), height.max(1), handle, true)?;

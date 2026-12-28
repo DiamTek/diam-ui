@@ -167,6 +167,93 @@ mod ffi {
     }
 }
 
+/// Android NDK window wrapper backed by `ANativeWindow`, `ALooper`, and `AConfiguration`.
+#[cfg(target_os = "android")]
+pub struct AndroidWindow {
+    native_window: *mut core::ffi::c_void,
+    config: *mut core::ffi::c_void,
+    width: u32,
+    height: u32,
+    dpi_scale: f32,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidWindow {
+    /// Creates an [`AndroidWindow`] wrapping optional raw `ANativeWindow` and `AConfiguration` pointers.
+    #[must_use]
+    pub fn new(
+        native_window: *mut core::ffi::c_void,
+        config: *mut core::ffi::c_void,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let mut w = Self {
+            native_window,
+            config,
+            width,
+            height,
+            dpi_scale: 1.0,
+        };
+        w.refresh_metrics();
+        w
+    }
+
+    /// Replaces the backing `ANativeWindow` pointer and refreshes cached surface dimensions.
+    pub fn set_native_window(&mut self, native_window: *mut core::ffi::c_void) {
+        self.native_window = native_window;
+        self.refresh_metrics();
+    }
+
+    fn refresh_metrics(&mut self) {
+        if !self.native_window.is_null() {
+            // SAFETY: Caller guarantees `native_window` is a valid non-null `ANativeWindow*`.
+            let w = unsafe { ffi::ANativeWindow_getWidth(self.native_window) };
+            // SAFETY: Caller guarantees `native_window` is a valid non-null `ANativeWindow*`.
+            let h = unsafe { ffi::ANativeWindow_getHeight(self.native_window) };
+            if w > 0 && h > 0 {
+                self.width = u32::try_from(w).unwrap_or(self.width);
+                self.height = u32::try_from(h).unwrap_or(self.height);
+            }
+        }
+        if !self.config.is_null() {
+            // SAFETY: Caller guarantees `config` is a valid non-null `AConfiguration*`.
+            let dpi = unsafe { ffi::AConfiguration_getDensity(self.config) };
+            self.dpi_scale = density_to_scale(dpi);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl crate::PlatformWindow for AndroidWindow {
+    fn physical_size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn dpi_scale(&self) -> f32 {
+        self.dpi_scale
+    }
+
+    fn power_state(&self) -> crate::PowerState {
+        crate::PowerState::Ac
+    }
+
+    fn theme_info(&self) -> crate::OsThemeInfo {
+        crate::OsThemeInfo::default()
+    }
+
+    fn set_ime_cursor_rect(&mut self, _x: f32, _y: f32, _width: f32, _height: f32) {}
+
+    fn poll_events(&mut self) -> Vec<InputEvent> {
+        let mut fd: i32 = 0;
+        let mut events: i32 = 0;
+        let mut data: *mut core::ffi::c_void = core::ptr::null_mut();
+        // SAFETY: Output pointers are valid stack locals for non-blocking `ALooper_pollOnce(0, ...)`.
+        let _ = unsafe { ffi::ALooper_pollOnce(0, &mut fd, &mut events, &mut data) };
+        self.refresh_metrics();
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
