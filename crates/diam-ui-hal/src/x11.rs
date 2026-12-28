@@ -410,7 +410,7 @@ mod imp {
                         }
                         CLIENT_MESSAGE => {
                             let cm = &*(&raw const ev).cast::<XClientMessageEvent>();
-                            if cm.data[0] as Atom == self.wm_delete_window {
+                            if cm.data[0].cast_unsigned() == self.wm_delete_window {
                                 self.coalescer.push(InputEvent::CloseRequested);
                             }
                         }
@@ -430,14 +430,16 @@ mod imp {
             }
             // Convert RGBA8 -> BGRA8 for X11 ZPixmap presentation.
             let mut bgra = Vec::with_capacity(expected);
-            for px in rgba
-                .chunks_exact(4)
+            for &[r, g, b, a] in rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .take((width as usize).saturating_mul(height as usize))
             {
-                bgra.push(px[2]);
-                bgra.push(px[1]);
-                bgra.push(px[0]);
-                bgra.push(px[3]);
+                bgra.push(b);
+                bgra.push(g);
+                bgra.push(r);
+                bgra.push(a);
             }
             unsafe {
                 let visual = (self.default_visual)(self.display, self.screen);

@@ -142,7 +142,7 @@ jobs:
           LLVM_COV="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/ {print $2}')/bin/llvm-cov"
           RUSTFLAGS="-C instrument-coverage" LLVM_PROFILE_FILE="$PWD/coverage/diam-ui-%p-%m.profraw" cargo test --workspace
           "$LLVM_PROFDATA" merge -sparse coverage/diam-ui-*.profraw -o coverage/diam-ui.profdata
-          mapfile -t BINS < <(find target/debug/deps -maxdepth 1 -type f -executable -name 'diam_ui*' ! -name '*.so' ! -name '*.rlib')
+          mapfile -t BINS < <(find target/debug -type f -executable -name 'diam_ui*' ! -name '*.so' ! -name '*.rlib')
           OBJECTS=()
           for b in "${BINS[@]}"; do
             OBJECTS+=(-object "$b")
