@@ -1,0 +1,21 @@
+[package]
+name = "diam-ui-motion"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Analytical spring physics, Fluent 2 cubic Beziers, gesture inertia, and SoA motion engine for diam-ui"
+readme = "README.md"
+keywords = ["ui", "animation", "spring", "physics", "no-std"]
+categories = ["gui", "no-std", "mathematics"]
+
+[features]
+default = []
+
+[dependencies]
+diam-ui-core = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a new capability or optimization for diam-ui
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What gap or limitation does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the API, material, or architecture change. Must keep zero third-party runtime dependencies.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Constraints
+      options:
+        - label: Zero third-party runtime dependencies
+          required: true
+        - label: Aligns with AGPL-3.0-only OR LicenseRef-DiamTek-Commercial
+          required: true

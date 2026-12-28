@@ -1,0 +1,20 @@
+[package]
+name = "diam-ui-gpu"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Adaptive HardwareTier GPU renderer, P95 frame-time governor, scene optimizer, and Vulkan 1.4/1.1 backend for diam-ui"
+readme = "README.md"
+keywords = ["ui", "vulkan", "gpu", "rendering", "graphics"]
+categories = ["gui", "rendering::graphics-api"]
+
+[dependencies]
+diam-ui-core = { workspace = true }
+diam-ui-hal = { version = "0.1.0", path = "../diam-ui-hal" }
+diam-ui-sw = { workspace = true }
+
+[lints]
+workspace = true

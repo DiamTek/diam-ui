@@ -1,0 +1,21 @@
+[package]
+name = "diam-ui-layout"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Two-pass constraint layout engine with measure caching and Stack/Grid/Dock/Canvas/Wrap solvers for diam-ui"
+readme = "README.md"
+keywords = ["ui", "layout", "gui", "grid", "no-std"]
+categories = ["gui", "no-std"]
+
+[features]
+default = []
+
+[dependencies]
+diam-ui-core = { workspace = true }
+
+[lints]
+workspace = true

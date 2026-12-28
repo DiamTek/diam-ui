@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a bug or rendering issue in diam-ui
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Clear description of the bug.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform & GPU
+      placeholder: Windows 11 x86_64 / Intel UHD 620 / Vulkan 1.4
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Minimal steps or command to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Doctor Output / Logs
+      description: Paste `diam-ui doctor --json` output if available.
+      render: json

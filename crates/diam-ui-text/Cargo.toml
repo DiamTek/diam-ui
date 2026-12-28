@@ -1,0 +1,21 @@
+[package]
+name = "diam-ui-text"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-copy TTF/OTF parser, analytical R8 glyph rasterizer, LRU atlas, and shaper for diam-ui"
+readme = "README.md"
+keywords = ["ui", "text", "font", "truetype", "no-std"]
+categories = ["gui", "no-std", "rendering"]
+
+[features]
+default = []
+
+[dependencies]
+diam-ui-core = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,143 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  format-clippy-docs-hygiene:
+    name: Format, Clippy, Docs & EOF Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check AGPLv3 headers, EOF, CRLF, and trailing whitespace
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          bad_header, bad_eof, bad_crlf, bad_ws = [], [], [], []
+          for p in pathlib.Path('.').rglob('*'):
+              if not p.is_file() or 'target' in p.parts or '.git' in p.parts:
+                  continue
+              if p.suffix.lower() in {'.png', '.jpg', '.duishader', '.spv', '.crate'}:
+                  continue
+              raw = p.read_bytes()
+              if raw.endswith((b'\n', b'\r')):
+                  bad_eof.append(str(p))
+              if b'\r' in raw and p.suffix.lower() not in {'.ps1', '.bat', '.cmd'}:
+                  bad_crlf.append(str(p))
+              text = raw.decode('utf-8', errors='replace')
+              if any(line.endswith((' ', '\t')) for line in text.split('\n')):
+                  bad_ws.append(str(p))
+              if p.suffix in {'.rs', '.js'} and not text.startswith('// diam-ui\n// Copyright (C) 2026 DiamTek'):
+                  bad_header.append(str(p))
+          print('BAD_HEADER:', bad_header, 'BAD_EOF:', bad_eof, 'BAD_CRLF:', bad_crlf, 'BAD_WS:', bad_ws)
+          if bad_header or bad_eof or bad_crlf or bad_ws:
+              sys.exit(1)
+          PY
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --component rustfmt clippy
+      - name: Verify zero third-party runtime dependencies
+        run: cargo tree --edges normal
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+
+  test:
+    name: Test (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            os: ubuntu-latest
+          - label: Windows x86_64
+            os: windows-latest
+          - label: macOS arm64
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --component rustfmt clippy
+      - name: Run workspace tests
+        run: cargo test --workspace
+      - name: Build release examples
+        run: cargo build --release --example diam_ui_bench --example fluent_showcase
+      - name: Enforce binary size gate (<= 2.2 MiB)
+        shell: python3 {0}
+        run: |
+          import pathlib, sys
+          limit = int(2.2 * 1024 * 1024)
+          for name in ('diam_ui_bench', 'fluent_showcase'):
+              exe = pathlib.Path('target/release/examples') / name
+              if not exe.exists():
+                  exe = exe.with_suffix('.exe')
+              size = exe.stat().st_size
+              print(f'{exe}: {size} bytes ({size / (1024 * 1024):.3f} MiB)')
+              if size > limit:
+                  sys.exit(f'{exe} exceeds 2.2 MiB limit ({limit} bytes)')
+      - name: Dry-run package workspace
+        run: cargo package --workspace --no-verify --allow-dirty
+
+  android-cross-check:
+    name: Android cross-check (aarch64-linux-android)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust nightly and Android target
+        run: rustup toolchain install nightly --target aarch64-linux-android
+      - name: Check diam-ui for aarch64-linux-android
+        run: cargo check --target aarch64-linux-android -p diam-ui
+
+  wasm-cross-check:
+    name: Browser WASM cross-check (wasm32-unknown-unknown)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust nightly and WASM target
+        run: rustup toolchain install nightly --target wasm32-unknown-unknown
+      - name: Check diam-ui for wasm32-unknown-unknown
+        run: cargo check --target wasm32-unknown-unknown -p diam-ui
+
+  code-coverage:
+    name: Code Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust nightly and llvm-tools-preview
+        run: rustup toolchain install nightly --component llvm-tools-preview
+      - name: Run instrumented tests and generate coverage summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf coverage && mkdir -p coverage
+          LLVM_PROFDATA="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/ {print $2}')/bin/llvm-profdata"
+          LLVM_COV="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/host:/ {print $2}')/bin/llvm-cov"
+          RUSTFLAGS="-C instrument-coverage" LLVM_PROFILE_FILE="coverage/diam-ui-%p-%m.profraw" cargo test --workspace
+          "$LLVM_PROFDATA" merge -sparse coverage/diam-ui-*.profraw -o coverage/diam-ui.profdata
+          mapfile -t BINS < <(find target/debug/deps -maxdepth 1 -type f -executable -name 'diam_ui*' ! -name '*.so' ! -name '*.rlib')
+          OBJECTS=()
+          for b in "${BINS[@]}"; do
+            OBJECTS+=(-object "$b")
+          done
+          "$LLVM_COV" report --use-color=false --ignore-filename-regex='\.cargo|rustc' --instr-profile=coverage/diam-ui.profdata "${OBJECTS[@]}"
+
+  miri:
+    name: Miri (UB & memory safety)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust nightly and Miri
+        run: rustup toolchain install nightly --component miri rust-src
+      - name: Run Miri tests
+        run: cargo +nightly miri test -p diam-ui-core

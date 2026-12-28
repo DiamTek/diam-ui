@@ -1,0 +1,21 @@
+[package]
+name = "diam-ui-reactive"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Glitch-free no_std fine-grained reactive signals, memos, effects, context, and keyed reconciliation for diam-ui"
+readme = "README.md"
+keywords = ["ui", "reactive", "signals", "no-std", "gui"]
+categories = ["gui", "no-std"]
+
+[features]
+default = []
+
+[dependencies]
+diam-ui-core = { workspace = true }
+
+[lints]
+workspace = true

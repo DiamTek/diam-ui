@@ -1,0 +1,18 @@
+[package]
+name = "diam-ui-hal"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-dependency raw OS FFI windowing, input, power, theme, and dispatcher HAL for diam-ui (Win32/DWM, Wayland/X11)"
+readme = "README.md"
+keywords = ["ui", "windowing", "win32", "wayland", "ffi"]
+categories = ["gui", "os"]
+
+[dependencies]
+diam-ui-core = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/diam-ui-core",
+    "crates/diam-ui-reactive",
+    "crates/diam-ui-motion",
+    "crates/diam-ui-layout",
+    "crates/diam-ui-text",
+    "crates/diam-shader-pack",
+    "crates/diam-ui-sw",
+    "crates/diam-ui-hal",
+    "crates/diam-ui-gpu",
+    "crates/diam-ui-fluent",
+    "crates/diam-ui",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "AGPL-3.0-only OR LicenseRef-DiamTek-Commercial"
+homepage = "https://github.com/DiamTek/diam-ui"
+repository = "https://github.com/DiamTek/diam-ui"
+authors = ["Alexéy Shishkin <@TheHawk09>"]
+
+[workspace.dependencies]
+diam-ui-core = { version = "0.1.0", path = "crates/diam-ui-core" }
+diam-ui-reactive = { version = "0.1.0", path = "crates/diam-ui-reactive" }
+diam-ui-motion = { version = "0.1.0", path = "crates/diam-ui-motion" }
+diam-ui-layout = { version = "0.1.0", path = "crates/diam-ui-layout" }
+diam-ui-text = { version = "0.1.0", path = "crates/diam-ui-text" }
+diam-ui-sw = { version = "0.1.0", path = "crates/diam-ui-sw" }
+diam-shader-pack = { version = "0.1.0", path = "crates/diam-shader-pack" }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+trim-paths = "object"
+panic = "unwind"
+
+[profile.release-wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+codegen-units = 1
+trim-paths = "object"

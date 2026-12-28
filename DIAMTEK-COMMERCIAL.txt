@@ -1,0 +1,103 @@
+DIAMTEK COMMERCIAL LICENSE v1.0
+Copyright (c) 2026 DiamTek (Alexéy Shishkin). All rights reserved.
+
+0. Mandatory Written Agreement (No Standalone Grant)
+This License does NOT grant any standalone right to use, copy, modify,
+compile, integrate, or distribute the Software on its own. Unless You have
+executed a separate written commercial agreement with DiamTek ("Agreement")
+that expressly incorporates this License, all rights to the Software are
+governed strictly by the GNU Affero General Public License v3.0 (AGPL-3.0)
+in the repository's primary LICENSE file.
+
+1. Dual-Licensing Election & No Mix-and-Match
+For any given distribution or deployment, You must elect either AGPL-3.0 or
+this License as incorporated by an Agreement. You may not combine, cherry-pick,
+or apply terms from both licenses to the same distribution, nor claim that
+Software licensed under an Agreement is OSI-approved open source.
+
+2. Commercial Grant (Subject to Executed Agreement)
+When incorporated by a signed Agreement and subject to full compliance with
+both the Agreement and this License, DiamTek grants You a worldwide,
+non-exclusive, non-transferable, revocable license to use, copy, modify,
+compile, integrate, and distribute the Software—including in proprietary or
+closed-source products and services—without the copyleft obligations of
+AGPL-3.0, solely within the scope defined by the Agreement.
+
+3. Contract-Defined Operational & Commercial Terms
+Unless stated otherwise in the Agreement, the following items are negotiated
+and governed by the Agreement rather than fixed by this License:
+(a) Fees & Royalties: Payment amounts, invoicing, revenue shares, or
+    waived evaluation terms.
+(b) Patches & Maintenance: Engineering support, bug fixes, security
+    backports, release schedules, and service-level targets. No support,
+    patching, or coordinated disclosure timelines are provided by default.
+(c) Revocation & Cure Window: Notice mechanics, cure periods, and tailored
+    suspension or termination rules.
+
+4. DiamTek Ownership, Credit Lock & Anti-Patent Terms
+(a) Core Ownership: All copyright, trade secret, architecture, and underlying
+    intellectual property rights in the Software as delivered by DiamTek remain
+    the sole property of DiamTek.
+(b) Credit & Layered Work: You may not claim authorship, origin, or primary
+    engineering credit for DiamTek's core Software, nor strip or alter DiamTek
+    notices. Where You build distinct features, integrations, or products on
+    top of the Software, You may take credit for Your own additions, provided
+    You clearly acknowledge that the underlying core originates from DiamTek.
+(c) No Patenting or Patent Weapons on Core: You may not file, prosecute,
+    acquire, or assert any patent, utility model, or similar right covering
+    DiamTek's core Software, interfaces, or implementations—nor assert patents
+    against DiamTek, its affiliates, or its licensees based on the core.
+    Independent engineering built on top is not automatically pulled into
+    DiamTek ownership unless an Agreement states otherwise, and patent
+    assertions against the core remain prohibited.
+(d) No Implied Rights: This License grants no rights to other DiamTek crates,
+    repositories, hosted services, hardware, or future releases unless
+    expressly listed in an Agreement.
+(e) Third-Party Dependencies: Bundled or referenced third-party libraries
+    remain governed by their own respective licenses.
+
+5. Misuse, Breach, Cure & Revocation
+DiamTek may suspend or revoke rights under this License and the Agreement for
+uncured material breach or misuse (including unauthorized closed-source use
+without a signed Agreement, credit/authorship violations, patent filings or
+assertions covering the core Software, unlawful activity, malware/abuse,
+circumvention of technical controls, signature/checksum spoofing, or
+misrepresentation of origin). Cure windows follow the Agreement; where
+unspecified, a reasonable written cure period applies for curable breaches,
+except that severe abuse, patent aggression against the core, or unauthorized
+commercial exploitation may trigger immediate suspension. Upon revocation, You
+must cease commercial use and distribution under this License.
+
+6. Attribution, Relicensing & License Text Ownership
+(a) Copyright, trademark, and attribution notices must remain intact.
+(b) Licensees may not re-release commercial-track code under a conflicting
+    open-source or copyleft license without DiamTek's written consent.
+(c) Exclusive License Distribution: Only DiamTek may publish, issue, or
+    redistribute this License text as a standalone license template. You may
+    include a copy solely alongside authorized distributions under an
+    Agreement to document rights.
+(d) No Implied Endorsement: Licensees may not use DiamTek names, logos, or
+    marks to imply endorsement or partnership without prior written consent.
+
+7. Precedence, Survival & Entity Assignment
+(a) Precedence: If an Agreement conflicts with this License, the Agreement
+    controls.
+(b) Survival: Sections 0, 1, 4, 5, 6, 7, 8, and 9—plus accrued payment
+    obligations and warranty disclaimers—survive termination or revocation.
+(c) Assignment: DiamTek may assign or transfer this License, its rights, and
+    pending Agreements to a successor entity or corporate reorganization
+    without prior consent.
+
+8. Disclaimer of Warranty & Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS," WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE, AND NONINFRINGEMENT. TO THE MAXIMUM EXTENT PERMITTED BY LAW,
+DIAMTEK SHALL NOT BE LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, OR
+CONSEQUENTIAL DAMAGES ARISING OUT OF OR RELATED TO THIS LICENSE.
+
+9. Governing Law & Venue
+This License is governed by the laws of Sweden, excluding conflict-of-law
+rules, with disputes submitted to the courts of Sweden (Gothenburg District
+Court as court of first instance), unless an Agreement specifies otherwise.
+
+Contact: DiamTek — https://github.com/DiamTek

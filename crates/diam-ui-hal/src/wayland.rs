@@ -1,0 +1,133 @@
+// diam-ui
+// Copyright (C) 2026 DiamTek / Alexéy Shishkin
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as
+// published by the Free Software Foundation, either version 3 of the
+// License, or (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see https://www.gnu.org/licenses/.
+
+//! Linux Wayland dynamic FFI backend (`libwayland-client.so.0`) and `/sys/class/power_supply` probe.
+
+use crate::PowerState;
+
+/// Probes whether the Linux Wayland client library (`libwayland-client.so.0`) and
+/// `WAYLAND_DISPLAY` socket are available.
+#[must_use]
+pub fn is_wayland_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new("/run/user").exists() && std::env::var_os("WAYLAND_DISPLAY").is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+/// Live Wayland display connection established via dynamic `libwayland-client.so.0`.
+#[cfg(target_os = "linux")]
+pub struct WaylandConnection {
+    lib: *mut core::ffi::c_void,
+    display: *mut core::ffi::c_void,
+    disconnect: unsafe extern "C" fn(*mut core::ffi::c_void),
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandConnection {
+    /// Connects to the default Wayland compositor socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`diam_ui_core::error::DiamUiError::PlatformInitFailed`] if
+    /// `libwayland-client.so.0` or the compositor display cannot be opened.
+    pub fn connect() -> Result<Self, diam_ui_core::error::DiamUiError> {
+        use core::ffi::{c_char, c_int, c_void};
+        use core::mem;
+        use diam_ui_core::error::DiamUiError;
+
+        unsafe extern "C" {
+            fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+            fn dlclose(handle: *mut c_void) -> c_int;
+        }
+        type PfnConnect = unsafe extern "C" fn(*const c_char) -> *mut c_void;
+        type PfnDisconnect = unsafe extern "C" fn(*mut c_void);
+
+        // SAFETY: Constant null-terminated library name.
+        let lib = unsafe { dlopen(c"libwayland-client.so.0".as_ptr(), 1) };
+        if lib.is_null() {
+            return Err(DiamUiError::PlatformInitFailed);
+        }
+        let conn_sym = unsafe { dlsym(lib, c"wl_display_connect".as_ptr()) };
+        let disc_sym = unsafe { dlsym(lib, c"wl_display_disconnect".as_ptr()) };
+        if conn_sym.is_null() || disc_sym.is_null() {
+            let _ = unsafe { dlclose(lib) };
+            return Err(DiamUiError::PlatformInitFailed);
+        }
+        let connect: PfnConnect = unsafe { mem::transmute(conn_sym) };
+        let disconnect: PfnDisconnect = unsafe { mem::transmute(disc_sym) };
+        let display = unsafe { connect(core::ptr::null()) };
+        if display.is_null() {
+            let _ = unsafe { dlclose(lib) };
+            return Err(DiamUiError::PlatformInitFailed);
+        }
+        Ok(Self {
+            lib,
+            display,
+            disconnect,
+        })
+    }
+
+    /// Returns the raw `wl_display*` pointer as `usize` for Vulkan surface creation.
+    #[must_use]
+    pub fn display_ptr(&self) -> usize {
+        self.display as usize
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for WaylandConnection {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn dlclose(handle: *mut core::ffi::c_void) -> core::ffi::c_int;
+        }
+        unsafe {
+            (self.disconnect)(self.display);
+            let _ = dlclose(self.lib);
+        }
+    }
+}
+
+/// Reads Linux AC/battery state from `/sys/class/power_supply`.
+#[must_use]
+pub fn probe_power_state() -> PowerState {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
+            for entry in entries.flatten() {
+                let path = entry.path().join("online");
+                if let Ok(contents) = std::fs::read_to_string(path) {
+                    if contents.trim() == "1" {
+                        return PowerState::Ac;
+                    }
+                    if contents.trim() == "0" {
+                        return PowerState::Battery;
+                    }
+                }
+            }
+        }
+        PowerState::Ac
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        PowerState::Ac
+    }
+}

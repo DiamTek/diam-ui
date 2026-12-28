@@ -1,0 +1,26 @@
+[package]
+name = "diam-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Zero-dependency, GPU-accelerated cross-platform Rust UI framework with Fluent 2 and Liquid Glass materials"
+readme = "README.md"
+keywords = ["ui", "gui", "fluent", "gpu", "cross-platform"]
+categories = ["gui", "graphics", "rendering"]
+
+[dependencies]
+diam-ui-core = { workspace = true }
+diam-ui-reactive = { workspace = true }
+diam-ui-motion = { workspace = true }
+diam-ui-layout = { workspace = true }
+diam-ui-text = { workspace = true }
+diam-ui-hal = { version = "0.1.0", path = "../diam-ui-hal" }
+diam-ui-gpu = { version = "0.1.0", path = "../diam-ui-gpu" }
+diam-ui-sw = { workspace = true }
+diam-ui-fluent = { version = "0.1.0", path = "../diam-ui-fluent" }
+
+[lints]
+workspace = true
