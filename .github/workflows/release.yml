@@ -1,0 +1,127 @@
+# diam-ui
+# Copyright (C) 2026 DiamTek / Alexéy Shishkin
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see https://www.gnu.org/licenses/.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-binaries:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust nightly
+        run: rustup toolchain install nightly --profile minimal && rustup default nightly
+
+      - name: Build release binaries
+        run: |
+          cargo build --release -p diam-shader-pack --target ${{ matrix.target }}
+          cargo build --release --example fluent_showcase --example diam_ui_bench --target ${{ matrix.target }}
+
+      - name: Package Unix archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="diam-ui-${{ matrix.target }}"
+          mkdir -p "dist/${PKG}"
+          cp "target/${{ matrix.target }}/release/diam-shader-pack" "dist/${PKG}/"
+          cp "target/${{ matrix.target }}/release/examples/fluent_showcase" "dist/${PKG}/"
+          cp "target/${{ matrix.target }}/release/examples/diam_ui_bench" "dist/${PKG}/"
+          cp LICENSE DIAMTEK-COMMERCIAL.txt README.md "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+          else
+            (cd dist && shasum -a 256 "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+          fi
+
+      - name: Package Windows archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $pkg = "diam-ui-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path "dist/$pkg" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/diam-shader-pack.exe" "dist/$pkg/"
+          Copy-Item "target/${{ matrix.target }}/release/examples/fluent_showcase.exe" "dist/$pkg/"
+          Copy-Item "target/${{ matrix.target }}/release/examples/diam_ui_bench.exe" "dist/$pkg/"
+          Copy-Item LICENSE, DIAMTEK-COMMERCIAL.txt, README.md "dist/$pkg/"
+          Compress-Archive -Path "dist/$pkg" -DestinationPath "dist/$pkg.zip" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/$pkg.zip").Hash.ToLowerInvariant()
+          "$hash  $pkg.zip" | Set-Content -NoNewline -Encoding utf8 "dist/$pkg.zip.sha256"
+
+      - name: Upload release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          files: |
+            dist/diam-ui-${{ matrix.target }}.${{ matrix.archive }}
+            dist/diam-ui-${{ matrix.target }}.${{ matrix.archive }}.sha256
+
+  package-wasm:
+    name: Package Browser WASM (diam-ui)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust nightly and WASM target
+        run: rustup toolchain install nightly --profile minimal --target wasm32-unknown-unknown && rustup default nightly
+
+      - name: Build Browser WASM package
+        run: cargo build --release --target wasm32-unknown-unknown -p diam-ui
+
+      - name: Package WASM archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="diam-ui-wasm32"
+          mkdir -p "dist/${PKG}"
+          cp "target/wasm32-unknown-unknown/release/libdiam_ui.rlib" "dist/${PKG}/"
+          cp "crates/diam-ui-hal/js/diam_ui_bridge.js" "dist/${PKG}/"
+          cp LICENSE DIAMTEK-COMMERCIAL.txt README.md "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd dist && sha256sum "${PKG}.tar.gz" > "${PKG}.tar.gz.sha256")
+
+      - name: Upload WASM release assets
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          files: |
+            dist/diam-ui-wasm32.tar.gz
+            dist/diam-ui-wasm32.tar.gz.sha256
