@@ -18,8 +18,10 @@
 //! event pumping (`XPending`/`XNextEvent`), `WM_DELETE_WINDOW` handling, and
 //! `XPutImage` software presentation.
 
+#[cfg(not(target_os = "linux"))]
 use diam_ui_core::error::DiamUiError;
 
+#[cfg(not(target_os = "linux"))]
 use crate::{
     InputEvent, NativeWindowHandle, OsThemeInfo, PlatformWindow, PowerState, WindowConfig,
 };
@@ -39,7 +41,7 @@ pub fn is_x11_available() -> bool {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use core::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+    use core::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
     use core::mem;
     use core::ptr;
     use std::ffi::CString;
@@ -72,8 +74,6 @@ mod imp {
     const CONFIGURE_NOTIFY: c_int = 22;
     const CLIENT_MESSAGE: c_int = 33;
     const Z_PIXMAP: c_int = 2;
-
-    type c_long = isize;
 
     #[repr(C)]
     union XEvent {
