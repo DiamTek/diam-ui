@@ -26,7 +26,7 @@ use diam_ui_core::error::DiamUiError;
 pub const MAX_CONTOUR_POINTS: usize = 8_192;
 
 /// Maximum permitted recursion depth for compound glyphs.
-pub const MAX_COMPOUND_DEPTH: usize = 16;
+pub const MAX_COMPOUND_DEPTH: usize = 8;
 
 /// Single point on a TrueType quadratic contour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,7 @@ pub struct FontFace<'a> {
     ascender: i16,
     descender: i16,
     line_gap: i16,
+    global_bounds: [i16; 4],
     num_glyphs: u16,
     num_hmetrics: u16,
     index_to_loc_format: i16,
@@ -140,15 +141,29 @@ pub struct FontFace<'a> {
 }
 
 impl<'a> FontFace<'a> {
-    /// Parses and validates a TrueType/OpenType font slice without copying table data.
+    /// Parses and validates a TrueType/OpenType font slice (including TrueType
+    /// Collections `.ttc`, selecting font index `0`) without copying table data.
     ///
     /// # Errors
     ///
     /// Returns [`DiamUiError::InvalidFont`] (`DUI-E402`) if the font header or any required
     /// table (`head`, `hhea`, `maxp`, `hmtx`, `cmap`, `loca`, `glyf`) is missing or truncated.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(data: &'a [u8]) -> Result<Self, DiamUiError> {
         let mut r = Reader::new(data);
-        let _sfnt_version = r.read_u32()?;
+        let tag_or_version = r.read_u32()?;
+        // TrueType Collection (`.ttc`) header: tag `ttcf` (`0x7474_6366`).
+        if tag_or_version == 0x7474_6366 {
+            let _major_minor = r.read_u32()?;
+            let num_fonts = r.read_u32()?;
+            if num_fonts == 0 {
+                return Err(DiamUiError::InvalidFont);
+            }
+            let font0_offset =
+                usize::try_from(r.read_u32()?).map_err(|_| DiamUiError::InvalidFont)?;
+            r.seek(font0_offset)?;
+            let _sfnt_version = r.read_u32()?;
+        }
         let num_tables = usize::from(r.read_u16()?);
         let _search_range = r.read_u16()?;
         let _entry_selector = r.read_u16()?;
@@ -210,6 +225,17 @@ impl<'a> FontFace<'a> {
         }
         hr.seek(
             head.offset
+                .checked_add(36)
+                .ok_or(DiamUiError::InvalidFont)?,
+        )?;
+        let global_bounds = [
+            hr.read_i16()?,
+            hr.read_i16()?,
+            hr.read_i16()?,
+            hr.read_i16()?,
+        ];
+        hr.seek(
+            head.offset
                 .checked_add(50)
                 .ok_or(DiamUiError::InvalidFont)?,
         )?;
@@ -248,6 +274,7 @@ impl<'a> FontFace<'a> {
             ascender,
             descender,
             line_gap,
+            global_bounds,
             num_glyphs,
             num_hmetrics,
             index_to_loc_format,
@@ -257,6 +284,18 @@ impl<'a> FontFace<'a> {
             glyf_offset: glyf.offset,
             kern_offset: kern.map(|t| t.offset),
         })
+    }
+
+    /// Returns global font bounding box `[x_min, y_min, x_max, y_max]` from `head`.
+    #[must_use]
+    pub const fn global_bounds(&self) -> [i16; 4] {
+        self.global_bounds
+    }
+
+    /// Returns horizontal pair kerning advance delta in font design units for `(left_gid, right_gid)`.
+    #[must_use]
+    pub fn kern_advance(&self, left_gid: u16, right_gid: u16) -> i16 {
+        self.kerning(left_gid, right_gid)
     }
 
     /// Returns design units per em.
@@ -710,16 +749,22 @@ impl<'a> FontFace<'a> {
             } else {
                 (i16::from(r.read_i8()?), i16::from(r.read_i8()?))
             };
+            let mut mat_a = 1.0_f32;
+            let mut mat_b = 0.0_f32;
+            let mut mat_c = 0.0_f32;
+            let mut mat_d = 1.0_f32;
             if (flags & 0x0008) != 0 {
-                let _scale = r.read_i16()?;
+                let scale = f32::from(r.read_i16()?) / 16384.0;
+                mat_a = scale;
+                mat_d = scale;
             } else if (flags & 0x0040) != 0 {
-                let _sx = r.read_i16()?;
-                let _sy = r.read_i16()?;
+                mat_a = f32::from(r.read_i16()?) / 16384.0;
+                mat_d = f32::from(r.read_i16()?) / 16384.0;
             } else if (flags & 0x0080) != 0 {
-                let _a = r.read_i16()?;
-                let _b = r.read_i16()?;
-                let _c = r.read_i16()?;
-                let _d = r.read_i16()?;
+                mat_a = f32::from(r.read_i16()?) / 16384.0;
+                mat_b = f32::from(r.read_i16()?) / 16384.0;
+                mat_c = f32::from(r.read_i16()?) / 16384.0;
+                mat_d = f32::from(r.read_i16()?) / 16384.0;
             }
 
             let sub = self.glyph_outline_inner(component_gid, depth + 1)?;
@@ -729,9 +774,33 @@ impl<'a> FontFace<'a> {
             }
             let (ox, oy) = if args_are_xy { (dx, dy) } else { (0, 0) };
             for pt in sub.points {
+                let px = f32::from(pt.x);
+                let py = f32::from(pt.y);
+                let tx = mat_a * px + mat_c * py;
+                let ty = mat_b * px + mat_d * py;
+                #[allow(clippy::cast_possible_truncation)]
+                let rx = if tx >= 0.0 {
+                    (tx + 0.5) as i32
+                } else {
+                    (tx - 0.5) as i32
+                };
+                #[allow(clippy::cast_possible_truncation)]
+                let ry = if ty >= 0.0 {
+                    (ty + 0.5) as i32
+                } else {
+                    (ty - 0.5) as i32
+                };
+                #[allow(clippy::cast_possible_truncation)]
+                let final_x =
+                    rx.saturating_add(i32::from(ox))
+                        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                #[allow(clippy::cast_possible_truncation)]
+                let final_y =
+                    ry.saturating_add(i32::from(oy))
+                        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
                 combined.points.push(OutlinePoint {
-                    x: pt.x.wrapping_add(ox),
-                    y: pt.y.wrapping_add(oy),
+                    x: final_x,
+                    y: final_y,
                     on_curve: pt.on_curve,
                 });
             }
@@ -937,7 +1006,9 @@ mod tests {
         assert_eq!(face.glyph_index('é'), 3);
         assert_eq!(face.glyph_index('Z'), 0); // fallback .notdef
         assert_eq!(face.kerning(1, 2), -80);
+        assert_eq!(face.kern_advance(1, 2), -80);
         assert_eq!(face.kerning(2, 1), 0);
+        let _ = face.global_bounds();
         let m = face.glyph_metrics(1).unwrap();
         assert_eq!(m.advance_width, 600);
         let outline = face.glyph_outline(1).unwrap();
@@ -952,9 +1023,42 @@ mod tests {
             FontFace::parse(&[0_u8; 10]).unwrap_err(),
             DiamUiError::InvalidFont
         );
+        // Malformed TTC header with zero fonts.
+        let mut bad_ttc = alloc::vec![0_u8; 16];
+        bad_ttc[0..4].copy_from_slice(b"ttcf");
+        assert_eq!(
+            FontFace::parse(&bad_ttc).unwrap_err(),
+            DiamUiError::InvalidFont
+        );
         let data = build_minimal_ttf();
         for cut in [12, 64, 128, data.len() - 1] {
             let _ = FontFace::parse(&data[..cut]);
         }
+    }
+
+    #[test]
+    fn parses_ttc_collection_wrapper() {
+        let mut ttf = build_minimal_ttf();
+        let num_tables = usize::from(u16::from_be_bytes([ttf[4], ttf[5]]));
+        let shift = 16_u32;
+        for i in 0..num_tables {
+            let off_pos = 12 + i * 16 + 8;
+            let orig = u32::from_be_bytes([
+                ttf[off_pos],
+                ttf[off_pos + 1],
+                ttf[off_pos + 2],
+                ttf[off_pos + 3],
+            ]);
+            ttf[off_pos..off_pos + 4].copy_from_slice(&(orig + shift).to_be_bytes());
+        }
+        let mut ttc = alloc::vec::Vec::with_capacity(16 + ttf.len());
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+        ttc.extend_from_slice(&1_u32.to_be_bytes());
+        ttc.extend_from_slice(&shift.to_be_bytes());
+        ttc.extend_from_slice(&ttf);
+        let face = FontFace::parse(&ttc).unwrap();
+        assert_eq!(face.units_per_em(), 1000);
+        assert_eq!(face.glyph_index('A'), 1);
     }
 }

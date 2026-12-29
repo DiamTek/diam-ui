@@ -3,7 +3,6 @@ name = "diam-ui-core"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Zero-dependency no_std core primitives, generational arena, dirty-tile grid, GPU types, and SHA-256 integrity for diam-ui"

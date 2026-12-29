@@ -3,7 +3,6 @@ name = "diam-ui-sw"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Deterministic CPU software rasterizer implementing Spec Section 5.8 materials for diam-ui"

@@ -70,6 +70,7 @@ struct RunCacheKey {
     font_id: u32,
     px_size_bits: u32,
     dpi_bucket: u16,
+    max_width_bits: Option<u32>,
 }
 
 /// Cache of shaped [`GlyphRun`]s keyed by `(text_hash, font_id, px_size_bits, dpi_bucket)`.
@@ -121,6 +122,7 @@ impl ShaperCache {
             font_id,
             px_size_bits,
             dpi_bucket,
+            max_width_bits: max_width.map(f32::to_bits),
         };
         let entry = match self.runs.entry(key) {
             alloc::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
@@ -181,7 +183,7 @@ impl ShaperCache {
                 size_wh_packed: GlyphInstance::pack_u16_pair(entry.rect.width, entry.rect.height),
                 atlas_xy_packed: GlyphInstance::pack_u16_pair(entry.rect.x, entry.rect.y),
                 color_rgba8,
-                clip_and_depth,
+                clip_and_depth: clip_and_depth & 0x3FFF_FFFF,
             });
         }
         Ok(())
@@ -248,7 +250,11 @@ fn shape_uncached(
 
     Ok(GlyphRun {
         width: max_line_w,
-        height: pen_y - baseline + line_height,
+        height: if text.is_empty() {
+            0.0
+        } else {
+            pen_y - baseline + line_height
+        },
         glyphs,
     })
 }
@@ -302,5 +308,51 @@ mod tests {
         .unwrap();
         assert_eq!(instances.len(), 3);
         assert_eq!(cache.len(), 1);
+    }
+
+    #[test]
+    fn shaper_empty_string_max_width_cache_key_and_dynamic_band_mask() {
+        let data = build_minimal_ttf();
+        let face = FontFace::parse(&data).unwrap();
+        let mut cache = ShaperCache::new();
+        let mut atlas = GlyphAtlas::new();
+
+        let empty = cache.shape(1, &face, "", 16.0, 1.0, None).unwrap().clone();
+        assert_eq!(empty.glyphs.len(), 0);
+        assert_eq!(empty.width, 0.0);
+        assert_eq!(empty.height, 0.0);
+
+        let unwrapped = cache
+            .shape(1, &face, "AV", 16.0, 1.0, None)
+            .unwrap()
+            .clone();
+        let _wrapped = cache
+            .shape(1, &face, "AV", 16.0, 1.0, Some(8.0))
+            .unwrap()
+            .clone();
+        assert_eq!(cache.len(), 3);
+
+        let mut instances = Vec::new();
+        ShaperCache::emit_instances(
+            1,
+            &face,
+            &mut atlas,
+            &unwrapped,
+            [0.0, 0.0],
+            16.0,
+            1.0,
+            0xFFFF_FFFF,
+            0xFFFF_FFFF,
+            &mut instances,
+        )
+        .unwrap();
+        for g in instances {
+            assert_eq!(
+                g.band_tag(),
+                diam_ui_core::gpu_types::GlyphInstance::BAND_TAG_DYNAMIC
+            );
+            assert_eq!(g.clip_index(), u16::MAX);
+            assert_eq!(g.depth(), diam_ui_core::gpu_types::GlyphInstance::MAX_DEPTH);
+        }
     }
 }

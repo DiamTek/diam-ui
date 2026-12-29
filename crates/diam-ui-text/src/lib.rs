@@ -17,18 +17,25 @@
 //! Zero-copy OpenType/TrueType parsing, analytical `R8` glyph rasterization,
 //! LRU guillotine texture atlas packing, and UTF-8 `GlyphRun` shaping.
 
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
 pub mod atlas;
+pub mod builtin_font;
 pub mod parser;
 pub mod rasterizer;
 pub mod shaper;
 
 pub use atlas::{
-    ATLAS_EVICT_FRAMES, ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasRect, GlyphAtlas, GlyphKey,
+    ATLAS_EVICT_FRAMES, ATLAS_INITIAL_SIZE, ATLAS_MAX_SIZE, AtlasRect, BUILTIN_ATLAS_DIM,
+    GlyphAtlas, GlyphKey, SizeBand, band_cell_rect,
+};
+pub use builtin_font::{
+    ATLAS_CELL_SIZE, ATLAS_GRID_COLS, GLYPH_ADVANCE, GLYPH_H, GLYPH_W, band_char_advance,
+    band_kern_advance, center_text_y, emit_text_glyphs, fill_builtin_atlas_r8, glyph_atlas_xy,
+    measure_text_width,
 };
 pub use parser::{
     FontFace, GlyphMetrics, GlyphOutline, MAX_COMPOUND_DEPTH, MAX_CONTOUR_POINTS, OutlinePoint,

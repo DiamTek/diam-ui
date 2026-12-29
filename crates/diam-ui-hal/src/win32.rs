@@ -61,6 +61,7 @@ mod imp {
     const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
     const WS_POPUP: u32 = 0x8000_0000;
+    const WS_EX_NOREDIRECTIONBITMAP: u32 = 0x0020_0000;
     const CW_USEDEFAULT: i32 = i32::MIN;
     const PM_REMOVE: u32 = 0x0001;
 
@@ -86,6 +87,8 @@ mod imp {
     const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
     const DWMSBT_MAINWINDOW: i32 = 2; // Mica
     const DWMSBT_TRANSIENTWINDOW: i32 = 3; // Acrylic
+    const DWM_BB_ENABLE: u32 = 0x0000_0001;
+    const DWM_BB_BLURREGION: u32 = 0x0000_0002;
 
     const SPI_GETCLIENTAREAANIMATIONS: u32 = 0x1042;
     const DIB_RGB_COLORS: u32 = 0;
@@ -144,6 +147,14 @@ mod imp {
         cx_right_width: i32,
         cy_top_height: i32,
         cy_bottom_height: i32,
+    }
+
+    #[repr(C)]
+    struct DwmBlurBehind {
+        dw_flags: u32,
+        f_enable: i32,
+        h_rgn_blur: *mut c_void,
+        f_transition_on_maximized: i32,
     }
 
     #[repr(C)]
@@ -396,10 +407,15 @@ mod imp {
             let req_w = i32::try_from(config.width).unwrap_or(CW_USEDEFAULT);
             let req_h = i32::try_from(config.height).unwrap_or(CW_USEDEFAULT);
 
+            let ex_style = if config.backdrop == BackdropMode::Opaque {
+                0
+            } else {
+                WS_EX_NOREDIRECTIONBITMAP
+            };
             // SAFETY: Valid registered class name, null-terminated UTF-16 title, valid `hinstance`.
-            let hwnd = unsafe {
+            let mut hwnd = unsafe {
                 CreateWindowExW(
-                    0,
+                    ex_style,
                     class_name.as_ptr(),
                     title.as_ptr(),
                     style,
@@ -413,6 +429,25 @@ mod imp {
                     ptr::null_mut(),
                 )
             };
+            if hwnd.is_null() && ex_style != 0 {
+                // SAFETY: Fallback retry without `WS_EX_NOREDIRECTIONBITMAP`.
+                hwnd = unsafe {
+                    CreateWindowExW(
+                        0,
+                        class_name.as_ptr(),
+                        title.as_ptr(),
+                        style,
+                        CW_USEDEFAULT,
+                        CW_USEDEFAULT,
+                        req_w,
+                        req_h,
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                        hinstance,
+                        ptr::null_mut(),
+                    )
+                };
+            }
             if hwnd.is_null() {
                 return Err(DiamUiError::PlatformInitFailed);
             }
@@ -462,6 +497,10 @@ mod imp {
         fn apply_dwm_backdrop(&self, backdrop: BackdropMode, dark_mode: bool) {
             type DwmSetAttrFn = unsafe extern "system" fn(Hwnd, u32, *const c_void, u32) -> i32;
             type DwmExtendFn = unsafe extern "system" fn(Hwnd, *const Margins) -> i32;
+            type DwmEnableBlurBehindFn =
+                unsafe extern "system" fn(Hwnd, *const DwmBlurBehind) -> i32;
+            type CreateRectRgnFn = unsafe extern "system" fn(i32, i32, i32, i32) -> *mut c_void;
+            type DeleteObjectFn = unsafe extern "system" fn(*mut c_void) -> i32;
 
             if self.dwmapi.is_null() {
                 return;
@@ -519,6 +558,45 @@ mod imp {
                     };
                     // SAFETY: `margins` is a valid initialized stack struct.
                     let _ = unsafe { extend(self.hwnd, &raw const margins) };
+                }
+
+                // Enable DWM blur-behind with a 1×1 region so swapchains with
+                // alpha composite cleanly over the live Windows 11 desktop.
+                if !self.gdi32.is_null() {
+                    // SAFETY: `self.dwmapi` and `self.gdi32` are non-null and symbols are null-terminated.
+                    let blur_sym = unsafe {
+                        GetProcAddress(
+                            self.dwmapi,
+                            c"DwmEnableBlurBehindWindow".as_ptr().cast::<u8>(),
+                        )
+                    };
+                    let rgn_sym = unsafe {
+                        GetProcAddress(self.gdi32, c"CreateRectRgn".as_ptr().cast::<u8>())
+                    };
+                    let del_sym = unsafe {
+                        GetProcAddress(self.gdi32, c"DeleteObject".as_ptr().cast::<u8>())
+                    };
+                    if !blur_sym.is_null() && !rgn_sym.is_null() && !del_sym.is_null() {
+                        // SAFETY: Signatures match the corresponding Win32/DWM/GDI functions.
+                        let enable_blur: DwmEnableBlurBehindFn =
+                            unsafe { core::mem::transmute(blur_sym) };
+                        let create_rgn: CreateRectRgnFn = unsafe { core::mem::transmute(rgn_sym) };
+                        let delete_obj: DeleteObjectFn = unsafe { core::mem::transmute(del_sym) };
+                        // SAFETY: Creating a 1×1 region with valid integer bounds.
+                        let rgn = unsafe { create_rgn(0, 0, 1, 1) };
+                        let bb = DwmBlurBehind {
+                            dw_flags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
+                            f_enable: 1,
+                            h_rgn_blur: rgn,
+                            f_transition_on_maximized: 0,
+                        };
+                        // SAFETY: `bb` and `self.hwnd` are valid for the duration of the call.
+                        let _ = unsafe { enable_blur(self.hwnd, &raw const bb) };
+                        if !rgn.is_null() {
+                            // SAFETY: `rgn` was returned by `CreateRectRgn`.
+                            let _ = unsafe { delete_obj(rgn) };
+                        }
+                    }
                 }
             }
         }

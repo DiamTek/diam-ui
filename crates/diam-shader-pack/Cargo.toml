@@ -3,7 +3,6 @@ name = "diam-shader-pack"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Offline .duishader bundle compiler, packer, and SHA-256 verifier CLI for diam-ui"

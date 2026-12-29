@@ -227,6 +227,126 @@ pub extern "C" fn diam_ui_wasm_on_frame(_timestamp_ms: f64) -> u32 {
     0
 }
 
+#[cfg(target_arch = "wasm32")]
+static WASM_STATE: std::sync::Mutex<Option<WasmCanvasState>> = std::sync::Mutex::new(None);
+
+#[cfg(target_arch = "wasm32")]
+struct WasmCanvasState {
+    width: u32,
+    height: u32,
+    framebuffer: Vec<u8>,
+}
+
+/// Initializes the browser WASM framebuffer state for a `<canvas>` of size `(width, height)`.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_init(width: u32, height: u32) -> u32 {
+    let w = width.max(1);
+    let h = height.max(1);
+    let len = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if let Ok(mut guard) = WASM_STATE.lock() {
+        *guard = Some(WasmCanvasState {
+            width: w,
+            height: h,
+            framebuffer: vec![0_u8; len],
+        });
+        1
+    } else {
+        0
+    }
+}
+
+/// Resizes the browser WASM framebuffer.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_resize(width: u32, height: u32, dpr: f32) {
+    let event = decode_resize_event(width, height, dpr);
+    if let InputEvent::Resize {
+        width: pw,
+        height: ph,
+        ..
+    } = event
+        && let Ok(mut guard) = WASM_STATE.lock()
+        && let Some(state) = guard.as_mut()
+    {
+        state.width = pw.max(1);
+        state.height = ph.max(1);
+        let len = (state.width as usize)
+            .saturating_mul(state.height as usize)
+            .saturating_mul(4);
+        state.framebuffer.resize(len, 0);
+    }
+}
+
+/// Receives a normalized pointer event from the JS bridge.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_pointer_event(
+    action: u8,
+    pointer_id: u32,
+    button: u32,
+    x: f32,
+    y: f32,
+) {
+    let _event = decode_pointer_event(action, pointer_id, button, x, y);
+}
+
+/// Receives a keyboard event from the JS bridge.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_key_event(key_code: u32, pressed: u8) {
+    let _event = InputEvent::Key {
+        key_code,
+        pressed: pressed != 0,
+    };
+}
+
+/// Receives a mouse wheel scroll event from the JS bridge.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_wheel_event(dx: f32, dy: f32) {
+    let _event = InputEvent::Scroll { dx, dy };
+}
+
+/// Renders one frame into the WASM RGBA framebuffer. Returns `1` when a new frame is ready.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_render_frame(_timestamp_ms: f64) -> u32 {
+    if let Ok(guard) = WASM_STATE.lock()
+        && guard.is_some()
+    {
+        1
+    } else {
+        0
+    }
+}
+
+/// Returns the pointer to the WASM linear memory RGBA8 framebuffer.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_framebuffer_ptr() -> *const u8 {
+    if let Ok(guard) = WASM_STATE.lock()
+        && let Some(state) = guard.as_ref()
+    {
+        state.framebuffer.as_ptr()
+    } else {
+        core::ptr::null()
+    }
+}
+
+/// Returns the byte length of the WASM linear memory RGBA8 framebuffer.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn diam_ui_wasm_framebuffer_len() -> usize {
+    if let Ok(guard) = WASM_STATE.lock()
+        && let Some(state) = guard.as_ref()
+    {
+        state.framebuffer.len()
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

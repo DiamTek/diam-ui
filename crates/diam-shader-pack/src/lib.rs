@@ -241,4 +241,11 @@ mod tests {
         bundle[last] ^= 0xFF;
         assert!(verify_bundle(&bundle).is_err());
     }
+
+    #[test]
+    fn embedded_default_duishader_matches_builder() {
+        let built = super::build_default_bundle().unwrap();
+        let embedded = include_bytes!("../../diam-ui-gpu/assets/default.duishader");
+        assert_eq!(built.as_slice(), embedded.as_slice());
+    }
 }

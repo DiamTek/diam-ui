@@ -3,7 +3,6 @@ name = "diam-ui-fluent"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Headless interactive primitives, WinUI 3 / Fluent 2 & Liquid Glass controls, and FluentTheme for diam-ui"

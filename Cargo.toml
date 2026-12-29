@@ -18,7 +18,6 @@ members = [
 edition = "2024"
 version = "0.1.0"
 license = "AGPL-3.0-only OR LicenseRef-DiamTek-Commercial"
-homepage = "https://github.com/DiamTek/diam-ui"
 repository = "https://github.com/DiamTek/diam-ui"
 authors = ["Alexéy Shishkin <@TheHawk09>"]
 
@@ -29,7 +28,6 @@ diam-ui-motion = { version = "0.1.0", path = "crates/diam-ui-motion" }
 diam-ui-layout = { version = "0.1.0", path = "crates/diam-ui-layout" }
 diam-ui-text = { version = "0.1.0", path = "crates/diam-ui-text" }
 diam-ui-sw = { version = "0.1.0", path = "crates/diam-ui-sw" }
-diam-shader-pack = { version = "0.1.0", path = "crates/diam-shader-pack" }
 
 [workspace.lints.rust]
 missing_docs = "warn"

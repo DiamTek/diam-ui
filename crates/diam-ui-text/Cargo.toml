@@ -3,7 +3,6 @@ name = "diam-ui-text"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Zero-copy TTF/OTF parser, analytical R8 glyph rasterizer, LRU atlas, and shaper for diam-ui"
@@ -13,6 +12,7 @@ categories = ["gui", "no-std", "rendering"]
 
 [features]
 default = []
+std = []
 
 [dependencies]
 diam-ui-core = { workspace = true }

@@ -33,11 +33,30 @@ export async function mountDiamUi(wasmUrl, canvas, options = {}) {
 
   const cursorMap = ["default", "pointer", "text", "move", "ew-resize", "ns-resize"];
 
+  const ctx2d = canvas.getContext ? canvas.getContext("2d") : null;
+
+  const presentFramebuffer = () => {
+    if (!ctx2d || !exports) return;
+    if (typeof exports.diam_ui_wasm_framebuffer_ptr !== "function") return;
+    const ptr = exports.diam_ui_wasm_framebuffer_ptr();
+    const len = exports.diam_ui_wasm_framebuffer_len();
+    const w = canvas.width;
+    const h = canvas.height;
+    if (ptr === 0 || len < w * h * 4 || w <= 0 || h <= 0) return;
+    const view = new Uint8ClampedArray(exports.memory.buffer, ptr, w * h * 4);
+    const img = new ImageData(view, w, h);
+    ctx2d.putImageData(img, 0, 0);
+  };
+
   const scheduleFrame = () => {
     if (rafId !== 0 || !exports) return;
     rafId = requestAnimationFrame((ts) => {
       rafId = 0;
-      const keepAlive = exports.diam_ui_wasm_on_frame(ts);
+      const keepAlive =
+        typeof exports.diam_ui_wasm_render_frame === "function"
+          ? exports.diam_ui_wasm_render_frame(ts)
+          : exports.diam_ui_wasm_on_frame(ts);
+      presentFramebuffer();
       if (keepAlive !== 0) {
         scheduleFrame();
       }
@@ -75,8 +94,16 @@ export async function mountDiamUi(wasmUrl, canvas, options = {}) {
   const { instance } = await WebAssembly.instantiate(bytes, imports);
   exports = instance.exports;
 
+  if (typeof exports.diam_ui_wasm_init === "function") {
+    exports.diam_ui_wasm_init(Math.max(1, canvas.width || 1280), Math.max(1, canvas.height || 720));
+  }
+
   const forwardPointer = (action, e) => {
-    exports.diam_ui_wasm_on_pointer(action, e.pointerId >>> 0, e.button >>> 0, e.clientX, e.clientY);
+    if (typeof exports.diam_ui_wasm_pointer_event === "function") {
+      exports.diam_ui_wasm_pointer_event(action, e.pointerId >>> 0, e.button >>> 0, e.clientX, e.clientY);
+    } else {
+      exports.diam_ui_wasm_on_pointer(action, e.pointerId >>> 0, e.button >>> 0, e.clientX, e.clientY);
+    }
   };
 
   canvas.addEventListener("pointermove", (e) => {
@@ -97,13 +124,28 @@ export async function mountDiamUi(wasmUrl, canvas, options = {}) {
     scheduleFrame();
   });
 
+  canvas.addEventListener("wheel", (e) => {
+    if (typeof exports.diam_ui_wasm_wheel_event === "function") {
+      exports.diam_ui_wasm_wheel_event(e.deltaX, e.deltaY);
+      scheduleFrame();
+    }
+  }, { passive: true });
+
   window.addEventListener("keydown", (e) => {
-    exports.diam_ui_wasm_on_key(e.keyCode >>> 0, 1);
+    if (typeof exports.diam_ui_wasm_key_event === "function") {
+      exports.diam_ui_wasm_key_event(e.keyCode >>> 0, 1);
+    } else {
+      exports.diam_ui_wasm_on_key(e.keyCode >>> 0, 1);
+    }
     scheduleFrame();
   });
 
   window.addEventListener("keyup", (e) => {
-    exports.diam_ui_wasm_on_key(e.keyCode >>> 0, 0);
+    if (typeof exports.diam_ui_wasm_key_event === "function") {
+      exports.diam_ui_wasm_key_event(e.keyCode >>> 0, 0);
+    } else {
+      exports.diam_ui_wasm_on_key(e.keyCode >>> 0, 0);
+    }
     scheduleFrame();
   });
 
@@ -113,7 +155,11 @@ export async function mountDiamUi(wasmUrl, canvas, options = {}) {
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.max(1, Math.round(rect.width * dpr));
       canvas.height = Math.max(1, Math.round(rect.height * dpr));
-      exports.diam_ui_wasm_on_resize(Math.round(rect.width), Math.round(rect.height), dpr);
+      if (typeof exports.diam_ui_wasm_resize === "function") {
+        exports.diam_ui_wasm_resize(Math.round(rect.width), Math.round(rect.height), dpr);
+      } else {
+        exports.diam_ui_wasm_on_resize(Math.round(rect.width), Math.round(rect.height), dpr);
+      }
       scheduleFrame();
     }
   });

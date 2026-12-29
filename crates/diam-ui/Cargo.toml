@@ -3,7 +3,6 @@ name = "diam-ui"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
-homepage.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Zero-dependency, GPU-accelerated cross-platform Rust UI framework with Fluent 2 and Liquid Glass materials"

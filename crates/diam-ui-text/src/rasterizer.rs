@@ -48,6 +48,25 @@ struct Edge {
     y1: f32,
 }
 
+fn push_quad_bezier(edges: &mut Vec<Edge>, p0: (f32, f32), c: (f32, f32), p2: (f32, f32)) {
+    let steps = 8_u32;
+    let mut prev = p0;
+    for s in 1..=steps {
+        #[allow(clippy::cast_precision_loss)]
+        let t = (s as f32) / (steps as f32);
+        let inv = 1.0 - t;
+        let nx = inv * inv * p0.0 + 2.0 * inv * t * c.0 + t * t * p2.0;
+        let ny = inv * inv * p0.1 + 2.0 * inv * t * c.1 + t * t * p2.1;
+        edges.push(Edge {
+            x0: prev.0,
+            y0: prev.1,
+            x1: nx,
+            y1: ny,
+        });
+        prev = (nx, ny);
+    }
+}
+
 fn flatten_outline(outline: &GlyphOutline, scale: f32) -> Vec<Edge> {
     let mut edges = Vec::new();
     let mut start = 0_usize;
@@ -60,47 +79,56 @@ fn flatten_outline(outline: &GlyphOutline, scale: f32) -> Vec<Edge> {
         };
         let n = slice.len();
         if n >= 2 {
-            for i in 0..n {
-                let Some(p0) = slice.get(i) else { continue };
-                let Some(p1) = slice.get((i + 1) % n) else {
-                    continue;
-                };
-                if p0.on_curve && p1.on_curve {
-                    edges.push(Edge {
-                        x0: f32::from(p0.x) * scale,
-                        y0: f32::from(p0.y) * scale,
-                        x1: f32::from(p1.x) * scale,
-                        y1: f32::from(p1.y) * scale,
-                    });
-                } else if !p1.on_curve {
-                    let Some(p2) = slice.get((i + 2) % n) else {
-                        continue;
-                    };
-                    let x0 = f32::from(p0.x) * scale;
-                    let y0 = f32::from(p0.y) * scale;
-                    let cx = f32::from(p1.x) * scale;
-                    let cy = f32::from(p1.y) * scale;
-                    let x2 = f32::from(p2.x) * scale;
-                    let y2 = f32::from(p2.y) * scale;
-                    let steps = 8_u32;
-                    let mut prev_x = x0;
-                    let mut prev_y = y0;
-                    for s in 1..=steps {
-                        #[allow(clippy::cast_precision_loss)]
-                        let t = (s as f32) / (steps as f32);
-                        let inv = 1.0 - t;
-                        let nx = inv * inv * x0 + 2.0 * inv * t * cx + t * t * x2;
-                        let ny = inv * inv * y0 + 2.0 * inv * t * cy + t * t * y2;
+            let scaled = |idx: usize| -> (f32, f32) {
+                slice.get(idx).map_or((0.0, 0.0), |p| {
+                    (f32::from(p.x) * scale, f32::from(p.y) * scale)
+                })
+            };
+            // Determine starting on-curve point (implied midpoint if all points are off-curve).
+            let first_on = slice.iter().position(|p| p.on_curve);
+            let (start_pt, start_idx) = if let Some(idx) = first_on {
+                (scaled(idx), (idx + 1) % n)
+            } else {
+                let p_first = scaled(0);
+                let p_last = scaled(n - 1);
+                (
+                    (
+                        f32::midpoint(p_last.0, p_first.0),
+                        f32::midpoint(p_last.1, p_first.1),
+                    ),
+                    0,
+                )
+            };
+
+            let mut cur = start_pt;
+            let mut ctrl: Option<(f32, f32)> = None;
+            for step in 0..n {
+                let idx = (start_idx + step) % n;
+                let Some(pt) = slice.get(idx) else { continue };
+                let p = (f32::from(pt.x) * scale, f32::from(pt.y) * scale);
+                if pt.on_curve {
+                    if let Some(c) = ctrl.take() {
+                        push_quad_bezier(&mut edges, cur, c, p);
+                    } else {
                         edges.push(Edge {
-                            x0: prev_x,
-                            y0: prev_y,
-                            x1: nx,
-                            y1: ny,
+                            x0: cur.0,
+                            y0: cur.1,
+                            x1: p.0,
+                            y1: p.1,
                         });
-                        prev_x = nx;
-                        prev_y = ny;
                     }
+                    cur = p;
+                } else if let Some(prev_c) = ctrl {
+                    let mid = (f32::midpoint(prev_c.0, p.0), f32::midpoint(prev_c.1, p.1));
+                    push_quad_bezier(&mut edges, cur, prev_c, mid);
+                    cur = mid;
+                    ctrl = Some(p);
+                } else {
+                    ctrl = Some(p);
                 }
+            }
+            if let Some(c) = ctrl {
+                push_quad_bezier(&mut edges, cur, c, start_pt);
             }
         }
         start = end.saturating_add(1);
@@ -158,48 +186,66 @@ pub fn rasterize_glyph(
     }
 
     let mut coverage = vec![0_u8; total_px];
-    let sub_samples = 4_u32;
-    let mut intersections = Vec::new();
+    let sub_samples = 4_usize;
+    let sub_offsets: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+    let boost_small = px_size <= 14.0;
+    let mut crossings: Vec<(f32, i32)> = Vec::new();
+    let mut hit_counts = vec![0_u8; width as usize];
 
     for py in 0..height {
-        let mut row_accum = vec![0_u32; width as usize];
-        for sy in 0..sub_samples {
-            let y = (max_y as f32) - (py as f32) - ((sy as f32) + 0.5) / (sub_samples as f32);
-            intersections.clear();
+        hit_counts.fill(0);
+        for &sy_off in &sub_offsets {
+            let y = (max_y as f32) - (py as f32) - sy_off;
+            crossings.clear();
             for e in &edges {
-                let (ey0, ey1, ex0, ex1) = if e.y0 <= e.y1 {
-                    (e.y0, e.y1, e.x0, e.x1)
+                let (ey0, ey1, ex0, ex1, dir) = if e.y0 <= e.y1 {
+                    (e.y0, e.y1, e.x0, e.x1, 1_i32)
                 } else {
-                    (e.y1, e.y0, e.x1, e.x0)
+                    (e.y1, e.y0, e.x1, e.x0, -1_i32)
                 };
                 if y >= ey0 && y < ey1 {
                     let t = (y - ey0) / (ey1 - ey0);
-                    intersections.push(ex0 + t * (ex1 - ex0));
+                    crossings.push((ex0 + t * (ex1 - ex0), dir));
                 }
             }
-            intersections.sort_by(f32::total_cmp);
-            let (pairs, _) = intersections.as_chunks::<2>();
-            for &[x_left, x_right] in pairs {
-                let start_px = (x_left - (min_x as f32)).max(0.0);
-                let end_px = (x_right - (min_x as f32)).min(width as f32);
-                if end_px <= start_px {
-                    continue;
-                }
-                let px_start = (start_px as usize).min(width as usize);
-                let px_end = (ceil_i32(end_px).max(0) as usize).min(width as usize);
-                for px in px_start..px_end {
-                    let cov = (end_px.min((px + 1) as f32) - start_px.max(px as f32)).max(0.0);
-                    let scaled = (cov * 255.0 + 0.5) as u32;
-                    if let Some(cell) = row_accum.get_mut(px) {
-                        *cell = cell.saturating_add(scaled);
+            if crossings.is_empty() {
+                continue;
+            }
+            crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            let mut winding = 0_i32;
+            let mut c_idx = 0_usize;
+            for px in 0..(width as usize) {
+                let base_x = (min_x as f32) + (px as f32);
+                let mut hits = 0_u8;
+                for &sx_off in &sub_offsets {
+                    let sx = base_x + sx_off;
+                    while let Some(&(cx, dir)) = crossings.get(c_idx)
+                        && cx <= sx
+                    {
+                        winding = winding.saturating_add(dir);
+                        c_idx += 1;
                     }
+                    if winding != 0 {
+                        hits += 1;
+                    }
+                }
+                if hits > 0
+                    && let Some(cell) = hit_counts.get_mut(px)
+                {
+                    *cell = cell.saturating_add(hits);
                 }
             }
         }
+        let inv_total = 1.0 / ((sub_samples * sub_samples) as f32);
         let row_base = (py as usize).saturating_mul(width as usize);
-        for (px, &acc) in row_accum.iter().enumerate() {
+        for (px, &hits) in hit_counts.iter().enumerate() {
+            let mut cov = f32::from(hits) * inv_total;
+            if boost_small {
+                cov = (cov + 0.12 * cov * (1.0 - cov)).clamp(0.0, 1.0);
+            }
             if let Some(dst) = coverage.get_mut(row_base + px) {
-                *dst = (acc / sub_samples).min(255) as u8;
+                *dst = (cov * 255.0 + 0.5) as u8;
             }
         }
     }

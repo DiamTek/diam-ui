@@ -32,8 +32,127 @@ pub const ATLAS_INITIAL_SIZE: u16 = 1024;
 /// Hard maximum atlas dimension in pixels (`4096×4096` = `16 MiB`).
 pub const ATLAS_MAX_SIZE: u16 = 4096;
 
+/// Built-in 3-band `R8` atlas width and height in pixels (`2048×2048`).
+pub const BUILTIN_ATLAS_DIM: u32 = 2048;
+
 /// Number of unreferenced frames before a glyph entry is eligible for LRU eviction.
 pub const ATLAS_EVICT_FRAMES: u64 = 120;
+
+/// Native pixel-size bands partitioning the `2048×2048` built-in `R8` glyph atlas
+/// so each UI text tier samples 1:1 texel-to-pixel coverage without blur.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SizeBand {
+    /// Caption band (`12.0 px`, cell `24×28`, atlas region `y = 0..512`).
+    Caption,
+    /// Body band (`15.0 px`, cell `32×36`, atlas region `y = 512..1152`).
+    Body,
+    /// Title band (`22.0 px`, cell `44×48`, atlas region `y = 1152..2048`).
+    Title,
+}
+
+impl SizeBand {
+    /// Nominal rasterized pixel size for this band.
+    #[must_use]
+    pub const fn px_size(self) -> f32 {
+        match self {
+            Self::Caption => 12.0,
+            Self::Body => 15.0,
+            Self::Title => 22.0,
+        }
+    }
+
+    /// Baseline row offset in pixels from the top of the atlas cell.
+    #[must_use]
+    pub const fn baseline_row(self) -> u32 {
+        match self {
+            Self::Caption => 14,
+            Self::Body => 17,
+            Self::Title => 25,
+        }
+    }
+
+    /// Nominal uppercase cap height in pixels for this band.
+    #[must_use]
+    pub const fn cap_height(self) -> f32 {
+        match self {
+            Self::Caption => 9.0,
+            Self::Body => 11.0,
+            Self::Title => 16.0,
+        }
+    }
+
+    /// Optical vertical center offset of uppercase glyphs from the top of the atlas cell.
+    #[must_use]
+    pub const fn cap_center_offset(self) -> f32 {
+        match self {
+            Self::Caption => 9.5,
+            Self::Body => 11.5,
+            Self::Title => 17.0,
+        }
+    }
+
+    /// Recommended multi-line vertical step in pixels for this band.
+    #[must_use]
+    pub const fn line_height(self) -> f32 {
+        match self {
+            Self::Caption => 16.0,
+            Self::Body => 20.0,
+            Self::Title => 28.0,
+        }
+    }
+
+    /// Cell `(width, height)` in atlas pixels for this band.
+    #[must_use]
+    pub const fn cell_size(self) -> (u32, u32) {
+        match self {
+            Self::Caption => (24, 28),
+            Self::Body => (32, 36),
+            Self::Title => (44, 48),
+        }
+    }
+
+    /// Dedicated vertical atlas range `(y_start, y_end)` in pixels.
+    #[must_use]
+    pub const fn band_y_range(self) -> (u32, u32) {
+        match self {
+            Self::Caption => (0, 512),
+            Self::Body => (512, 1152),
+            Self::Title => (1152, 2048),
+        }
+    }
+
+    /// Selects the closest native pixel-size band for a UI text `scale` factor.
+    #[must_use]
+    pub const fn from_scale(scale: f32) -> Self {
+        if !scale.is_finite() {
+            Self::Body
+        } else if scale <= 0.90 {
+            Self::Caption
+        } else if scale <= 1.15 {
+            Self::Body
+        } else {
+            Self::Title
+        }
+    }
+}
+
+/// Returns `(x, y, w, h)` for printable ASCII character `ch` inside `band`'s
+/// dedicated region of the `2048×2048` `R8` atlas (falling back to `'?'`).
+#[must_use]
+pub const fn band_cell_rect(band: SizeBand, ch: char) -> (u32, u32, u32, u32) {
+    let code = ch as u32;
+    let idx = if code >= 0x20 && code <= 0x7E {
+        code - 0x20
+    } else {
+        (b'?' - 0x20) as u32
+    };
+    let (cw, ch_px) = band.cell_size();
+    let (y_start, _) = band.band_y_range();
+    let cols = 16_u32;
+    let col = idx % cols;
+    let row = idx / cols;
+    (col * cw, y_start + row * ch_px, cw, ch_px)
+}
 
 /// Unique key identifying a rasterized glyph in the atlas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -359,5 +478,22 @@ mod tests {
         }
         assert_eq!(atlas.evict_stale(), 1);
         assert!(atlas.get(key).is_none());
+    }
+
+    #[test]
+    fn size_bands_are_non_overlapping_within_2048_atlas() {
+        use super::{BUILTIN_ATLAS_DIM, SizeBand, band_cell_rect};
+        assert_eq!(SizeBand::from_scale(0.85), SizeBand::Caption);
+        assert_eq!(SizeBand::from_scale(1.0), SizeBand::Body);
+        assert_eq!(SizeBand::from_scale(1.35), SizeBand::Title);
+        for band in [SizeBand::Caption, SizeBand::Body, SizeBand::Title] {
+            let (y0, y1) = band.band_y_range();
+            assert!(y0 < y1 && y1 <= BUILTIN_ATLAS_DIM);
+            for code in 0x20_u8..=0x7E {
+                let (x, y, w, h) = band_cell_rect(band, code as char);
+                assert!(x + w <= BUILTIN_ATLAS_DIM);
+                assert!(y >= y0 && y + h <= y1);
+            }
+        }
     }
 }

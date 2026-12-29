@@ -153,10 +153,26 @@ pub const fn clamp_blur_radius_px(radius_px: i32) -> i32 {
 mod ffi {
     use core::ffi::c_void;
 
+    #[repr(C)]
+    pub struct ANativeWindowBuffer {
+        pub width: i32,
+        pub height: i32,
+        pub stride: i32,
+        pub format: i32,
+        pub bits: *mut c_void,
+        pub reserved: [u32; 6],
+    }
+
     #[link(name = "android", kind = "dylib")]
     unsafe extern "C" {
         pub fn ANativeWindow_getWidth(window: *mut c_void) -> i32;
         pub fn ANativeWindow_getHeight(window: *mut c_void) -> i32;
+        pub fn ANativeWindow_lock(
+            window: *mut c_void,
+            out_buffer: *mut ANativeWindowBuffer,
+            in_out_dirty_bounds: *mut c_void,
+        ) -> i32;
+        pub fn ANativeWindow_unlockAndPost(window: *mut c_void) -> i32;
         pub fn ALooper_pollOnce(
             timeout_millis: i32,
             out_fd: *mut i32,
@@ -202,6 +218,59 @@ impl AndroidWindow {
     pub fn set_native_window(&mut self, native_window: *mut core::ffi::c_void) {
         self.native_window = native_window;
         self.refresh_metrics();
+    }
+
+    /// Returns the raw `ANativeWindow*` pointer for `VK_KHR_android_surface` creation.
+    #[must_use]
+    pub fn native_window_ptr(&self) -> *mut core::ffi::c_void {
+        self.native_window
+    }
+
+    /// Locks the `ANativeWindow`, copies an `RGBA8` software framebuffer, and posts it.
+    #[must_use]
+    pub fn present_software_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        if self.native_window.is_null() || width == 0 || height == 0 {
+            return false;
+        }
+        let mut buf = ffi::ANativeWindowBuffer {
+            width: 0,
+            height: 0,
+            stride: 0,
+            format: 0,
+            bits: core::ptr::null_mut(),
+            reserved: [0; 6],
+        };
+        // SAFETY: `self.native_window` is non-null and `buf` is a valid stack buffer.
+        let lock_res = unsafe {
+            ffi::ANativeWindow_lock(self.native_window, &raw mut buf, core::ptr::null_mut())
+        };
+        if lock_res != 0
+            || buf.bits.is_null()
+            || buf.width <= 0
+            || buf.height <= 0
+            || buf.stride <= 0
+        {
+            return false;
+        }
+        let copy_w = width.min(u32::try_from(buf.width).unwrap_or(0)) as usize;
+        let copy_h = height.min(u32::try_from(buf.height).unwrap_or(0)) as usize;
+        let src_stride = (width as usize).saturating_mul(4);
+        let dst_stride = usize::try_from(buf.stride).unwrap_or(0).saturating_mul(4);
+        let row_bytes = copy_w.saturating_mul(4);
+        for y in 0..copy_h {
+            let src_off = y.saturating_mul(src_stride);
+            let dst_off = y.saturating_mul(dst_stride);
+            if src_off.saturating_add(row_bytes) <= rgba.len() {
+                // SAFETY: Both source slice and destination row bounds are checked against
+                // `ANativeWindow_lock` width, height, and stride.
+                unsafe {
+                    let dst = buf.bits.cast::<u8>().add(dst_off);
+                    core::ptr::copy_nonoverlapping(rgba.as_ptr().add(src_off), dst, row_bytes);
+                }
+            }
+        }
+        // SAFETY: Matches the successful `ANativeWindow_lock` above.
+        unsafe { ffi::ANativeWindow_unlockAndPost(self.native_window) == 0 }
     }
 
     fn refresh_metrics(&mut self) {

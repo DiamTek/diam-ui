@@ -364,26 +364,61 @@ pub fn draw_liquid_glass_hollow_rim(
     }
 }
 
-/// Blits an `R8` coverage glyph bitmap into `fb` tinted with premultiplied linear `color`.
+/// Blits an `R8` coverage glyph bitmap into `fb` tinted with premultiplied linear `color`,
+/// safely clipping negative or out-of-bounds viewport and buffer coordinates without underflow.
 pub fn blit_glyph_r8(
     fb: &mut Framebuffer,
-    origin_x: u32,
-    origin_y: u32,
+    origin_x: i32,
+    origin_y: i32,
     glyph_w: u32,
     glyph_h: u32,
     coverage: &[u8],
     color: Color,
 ) {
-    for gy in 0..glyph_h {
-        for gx in 0..glyph_w {
-            let idx = (gy as usize)
-                .saturating_mul(glyph_w as usize)
-                .saturating_add(gx as usize);
+    let fb_w = i64::from(fb.width());
+    let fb_h = i64::from(fb.height());
+    let ox = i64::from(origin_x);
+    let oy = i64::from(origin_y);
+    let gw = i64::from(glyph_w);
+    let gh = i64::from(glyph_h);
+    if fb_w <= 0 || fb_h <= 0 || gw <= 0 || gh <= 0 || coverage.is_empty() {
+        return;
+    }
+    let x_start = ox.max(0);
+    let y_start = oy.max(0);
+    let x_end = ox.saturating_add(gw).min(fb_w);
+    let y_end = oy.saturating_add(gh).min(fb_h);
+    if x_start >= x_end || y_start >= y_end {
+        return;
+    }
+    let Ok(stride) = usize::try_from(glyph_w) else {
+        return;
+    };
+    for py in y_start..y_end {
+        let Ok(dy) = u32::try_from(py) else {
+            continue;
+        };
+        let Ok(gy) = usize::try_from(py - oy) else {
+            continue;
+        };
+        let Some(row_base) = gy.checked_mul(stride) else {
+            continue;
+        };
+        for px in x_start..x_end {
+            let Ok(dx) = u32::try_from(px) else {
+                continue;
+            };
+            let Ok(gx) = usize::try_from(px - ox) else {
+                continue;
+            };
+            let Some(idx) = row_base.checked_add(gx) else {
+                continue;
+            };
             let cov = f32::from(coverage.get(idx).copied().unwrap_or(0)) / 255.0;
             if cov > 0.0 {
                 fb.blend_pixel(
-                    origin_x.saturating_add(gx),
-                    origin_y.saturating_add(gy),
+                    dx,
+                    dy,
                     Color::new(color.r * cov, color.g * cov, color.b * cov, color.a * cov),
                 );
             }
@@ -559,5 +594,38 @@ mod tests {
         blit_glyph_r8(&mut fb, 8, 8, 2, 2, &cov, Color::WHITE);
         let px = fb.get_pixel(8, 8);
         assert!(px.r > 0.99 && px.g > 0.99 && px.b > 0.99);
+    }
+
+    #[test]
+    fn blit_glyph_r8_clips_negative_and_out_of_bounds_safely() {
+        let mut fb = Framebuffer::new(8, 8).unwrap();
+        fb.clear(Color::new(0.0, 0.0, 0.0, 1.0));
+        let cov = [255_u8; 16]; // 4x4
+
+        // Partially off top-left: only (0..2, 0..3) should receive ink.
+        blit_glyph_r8(&mut fb, -2, -1, 4, 4, &cov, Color::WHITE);
+        assert!(fb.get_pixel(0, 0).r > 0.99);
+        assert!(fb.get_pixel(1, 2).r > 0.99);
+        assert!(fb.get_pixel(2, 0).r < 0.01);
+        assert!(fb.get_pixel(0, 3).r < 0.01);
+
+        // Partially off bottom-right: only (6..8, 6..8) should receive ink.
+        blit_glyph_r8(&mut fb, 6, 6, 4, 4, &cov, Color::WHITE);
+        assert!(fb.get_pixel(7, 7).r > 0.99);
+        assert!(fb.get_pixel(5, 7).r < 0.01);
+
+        // Completely off-screen and extreme bounds must be no-ops without overflow.
+        blit_glyph_r8(
+            &mut fb,
+            i32::MIN,
+            i32::MIN,
+            u32::MAX,
+            u32::MAX,
+            &cov,
+            Color::WHITE,
+        );
+        blit_glyph_r8(&mut fb, i32::MAX, i32::MAX, 4, 4, &cov, Color::WHITE);
+        blit_glyph_r8(&mut fb, 2, 2, 4, 4, &[], Color::WHITE);
+        assert!(fb.get_pixel(3, 3).r < 0.01);
     }
 }

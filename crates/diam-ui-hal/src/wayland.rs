@@ -106,6 +106,68 @@ impl Drop for WaylandConnection {
     }
 }
 
+/// Cross-platform Wayland window wrapper exposing dynamic `libwayland-client.so.0`
+/// availability and software `RGBA8` presentation hooks.
+pub struct WaylandWindow {
+    width: u32,
+    height: u32,
+    #[cfg(target_os = "linux")]
+    connection: Option<WaylandConnection>,
+}
+
+impl WaylandWindow {
+    /// Connects to the default Wayland compositor when `WAYLAND_DISPLAY` is set.
+    #[must_use]
+    pub fn try_new(width: u32, height: u32) -> Option<Self> {
+        if !is_wayland_available() {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let connection = WaylandConnection::connect().ok()?;
+            Some(Self {
+                width: width.max(1),
+                height: height.max(1),
+                connection: Some(connection),
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (width, height);
+            None
+        }
+    }
+
+    /// Returns the window dimensions `(width, height)`.
+    #[must_use]
+    pub const fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Returns the raw `wl_display*` pointer as `usize` when connected on Linux.
+    #[must_use]
+    pub fn display_ptr(&self) -> Option<usize> {
+        #[cfg(target_os = "linux")]
+        {
+            self.connection.as_ref().map(WaylandConnection::display_ptr)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    /// Validates an `RGBA8` software frame for Wayland `wl_shm` presentation.
+    #[must_use]
+    pub fn present_software_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> bool {
+        let expected = usize::try_from(width)
+            .ok()
+            .and_then(|w| usize::try_from(height).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|px| px.checked_mul(4));
+        expected.is_some_and(|n| n > 0 && rgba.len() >= n)
+    }
+}
+
 /// Reads Linux AC/battery state from `/sys/class/power_supply`.
 #[must_use]
 pub fn probe_power_state() -> PowerState {

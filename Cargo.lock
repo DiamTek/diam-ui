@@ -39,9 +39,11 @@ dependencies = [
 name = "diam-ui-gpu"
 version = "0.1.0"
 dependencies = [
+ "diam-shader-pack",
  "diam-ui-core",
  "diam-ui-hal",
  "diam-ui-sw",
+ "diam-ui-text",
 ]
 
 [[package]]

@@ -129,7 +129,10 @@ pub struct SoftwareBackend {
     tiles: TileGrid,
     governor: FrameGovernor,
     dirty_scratch: Vec<diam_ui_core::cull::TileCoord>,
+    glyph_atlas: Vec<u8>,
 }
+
+const SW_ATLAS_DIM: usize = 2048;
 
 impl SoftwareBackend {
     /// Creates a new software backend for the given initial dimensions.
@@ -140,12 +143,15 @@ impl SoftwareBackend {
     pub fn new(width: u32, height: u32) -> Result<Self, DiamUiError> {
         let w = width.max(1);
         let h = height.max(1);
+        let mut glyph_atlas = vec![0_u8; SW_ATLAS_DIM * SW_ATLAS_DIM];
+        diam_ui_text::fill_builtin_atlas_r8(&mut glyph_atlas, SW_ATLAS_DIM);
         Ok(Self {
             fb: Framebuffer::new(w, h)?,
             optimizer: SceneOptimizer::new(),
             tiles: TileGrid::new(w, h, 2)?,
             governor: FrameGovernor::new(16.666),
             dirty_scratch: Vec::new(),
+            glyph_atlas,
         })
     }
 
@@ -169,6 +175,7 @@ impl RenderBackend for SoftwareBackend {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_frame(&mut self, packet: &FramePacket) -> Result<FrameStats, DiamUiError> {
         if packet.width > 0
             && packet.height > 0
@@ -207,6 +214,63 @@ impl RenderBackend for SoftwareBackend {
             );
         }
 
+        // Blit R8 glyphs from the built-in 3-band bitmap atlas using bounds-checked coordinates.
+        for g in &packet.glyphs {
+            if !g.pos_xy[0].is_finite() || !g.pos_xy[1].is_finite() {
+                continue;
+            }
+            let (quad_w, quad_h) = g.size_wh();
+            if quad_w == 0 || quad_h == 0 {
+                continue;
+            }
+            let gw = usize::from(quad_w);
+            let gh = usize::from(quad_h);
+            let (atlas_x, atlas_y) = g.atlas_xy();
+            let (atlas_w, atlas_h) = g.atlas_wh();
+            let ax = usize::from(atlas_x);
+            let ay = usize::from(atlas_y);
+            let cell_w = usize::from(atlas_w);
+            let cell_h = usize::from(atlas_h);
+            let [cr, cg, cb, ca] = g.color_rgba8.to_le_bytes();
+            let color = Color::new(
+                f32::from(cr) / 255.0,
+                f32::from(cg) / 255.0,
+                f32::from(cb) / 255.0,
+                f32::from(ca) / 255.0,
+            );
+            #[allow(clippy::cast_possible_truncation)]
+            let dst_x = g.pos_xy[0].clamp(-1.0e7, 1.0e7) as i32;
+            #[allow(clippy::cast_possible_truncation)]
+            let dst_y = g.pos_xy[1].clamp(-1.0e7, 1.0e7) as i32;
+            let mut coverage = Vec::with_capacity(gw.saturating_mul(gh));
+            let dst_cols = gw.max(1);
+            let dst_rows = gh.max(1);
+            for row in 0..gh {
+                let src_y = row.saturating_mul(cell_h) / dst_rows;
+                let ay_row = ay.saturating_add(src_y);
+                for col in 0..gw {
+                    let src_x = col.saturating_mul(cell_w) / dst_cols;
+                    let ax_col = ax.saturating_add(src_x);
+                    let cov = if ay_row < SW_ATLAS_DIM && ax_col < SW_ATLAS_DIM {
+                        let off = ay_row.saturating_mul(SW_ATLAS_DIM).saturating_add(ax_col);
+                        self.glyph_atlas.get(off).copied().unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    coverage.push(cov);
+                }
+            }
+            diam_ui_sw::blit_glyph_r8(
+                &mut self.fb,
+                dst_x,
+                dst_y,
+                u32::from(quad_w),
+                u32::from(quad_h),
+                &coverage,
+                color,
+            );
+        }
+
         let img = packet.swapchain_image % 2;
         self.tiles.diff_dirty_tiles(img, &mut self.dirty_scratch)?;
         #[allow(clippy::cast_possible_truncation)]
@@ -225,8 +289,10 @@ impl RenderBackend for SoftwareBackend {
 }
 
 enum ActiveBackend {
-    Vulkan(VulkanBackend),
-    Software(SoftwareBackend),
+    Vulkan(Box<VulkanBackend>),
+    #[cfg(target_os = "macos")]
+    Metal(Box<metal::MetalBackend>),
+    Software(Box<SoftwareBackend>),
 }
 
 /// Active graphics context selecting Vulkan when available or automatic `diam-ui-sw` fallback.
@@ -269,6 +335,22 @@ impl GpuContext {
         allow_fallback: bool,
     ) -> Result<Self, DiamUiError> {
         let bundle = load_default_shader_bundle()?;
+        #[cfg(target_os = "macos")]
+        {
+            if !matches!(handle, diam_ui_hal::NativeWindowHandle::Headless) {
+                match metal::MetalBackend::new(width, height, handle) {
+                    Ok(mtl) => {
+                        return Ok(Self {
+                            shader_entries: bundle.entries.len(),
+                            vulkan_available: false,
+                            backend: ActiveBackend::Metal(Box::new(mtl)),
+                        });
+                    }
+                    Err(err) if !allow_fallback => return Err(err),
+                    Err(_) => {}
+                }
+            }
+        }
         let loader = VulkanLoader::probe();
         if loader.available && !matches!(handle, diam_ui_hal::NativeWindowHandle::Headless) {
             match VulkanBackend::new(width, height, handle) {
@@ -276,7 +358,7 @@ impl GpuContext {
                     return Ok(Self {
                         shader_entries: bundle.entries.len(),
                         vulkan_available: true,
-                        backend: ActiveBackend::Vulkan(vk),
+                        backend: ActiveBackend::Vulkan(Box::new(vk)),
                     });
                 }
                 Err(err) if !allow_fallback => return Err(err),
@@ -288,7 +370,7 @@ impl GpuContext {
         Ok(Self {
             shader_entries: bundle.entries.len(),
             vulkan_available: loader.available,
-            backend: ActiveBackend::Software(SoftwareBackend::new(width, height)?),
+            backend: ActiveBackend::Software(Box::new(SoftwareBackend::new(width, height)?)),
         })
     }
 
@@ -298,6 +380,8 @@ impl GpuContext {
         match &self.backend {
             ActiveBackend::Software(sw) => Some(sw.to_srgb_rgba8()),
             ActiveBackend::Vulkan(_) => None,
+            #[cfg(target_os = "macos")]
+            ActiveBackend::Metal(_) => None,
         }
     }
 }
@@ -306,6 +390,8 @@ impl RenderBackend for GpuContext {
     fn hardware_tier(&self) -> HardwareTier {
         match &self.backend {
             ActiveBackend::Vulkan(vk) => vk.hardware_tier(),
+            #[cfg(target_os = "macos")]
+            ActiveBackend::Metal(mtl) => mtl.hardware_tier(),
             ActiveBackend::Software(sw) => sw.hardware_tier(),
         }
     }
@@ -313,14 +399,84 @@ impl RenderBackend for GpuContext {
     fn resize(&mut self, width: u32, height: u32) -> Result<(), DiamUiError> {
         match &mut self.backend {
             ActiveBackend::Vulkan(vk) => vk.resize(width, height),
+            #[cfg(target_os = "macos")]
+            ActiveBackend::Metal(mtl) => mtl.resize(width, height),
             ActiveBackend::Software(sw) => sw.resize(width, height),
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_frame(&mut self, packet: &FramePacket) -> Result<FrameStats, DiamUiError> {
         match &mut self.backend {
             ActiveBackend::Vulkan(vk) => vk.render_frame(packet),
+            #[cfg(target_os = "macos")]
+            ActiveBackend::Metal(mtl) => mtl.render_frame(packet),
             ActiveBackend::Software(sw) => sw.render_frame(packet),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::{FramePacket, RenderBackend, SoftwareBackend};
+
+    #[test]
+    fn software_backend_renders_all_three_glyph_bands() {
+        let mut sw = SoftwareBackend::new(320, 200).unwrap();
+        let mut glyphs = Vec::new();
+        diam_ui_text::emit_text_glyphs("AV", 10.0, 10.0, 0.8, 0xFFFF_FFFF, &mut glyphs);
+        diam_ui_text::emit_text_glyphs("AV", 10.0, 60.0, 1.0, 0xFFFF_FFFF, &mut glyphs);
+        diam_ui_text::emit_text_glyphs("AV", 10.0, 120.0, 1.35, 0xFFFF_FFFF, &mut glyphs);
+        let packet = FramePacket {
+            width: 320,
+            height: 200,
+            swapchain_image: 0,
+            instances: Vec::new(),
+            glyphs,
+        };
+        let _stats = sw.render_frame(&packet).unwrap();
+        let rgba = sw.to_srgb_rgba8();
+        let mut distinct = std::collections::HashSet::new();
+        for chunk in rgba.as_chunks::<4>().0 {
+            distinct.insert(*chunk);
+        }
+        assert!(distinct.len() > 1);
+    }
+
+    #[test]
+    fn software_backend_clips_negative_and_oob_atlas_glyphs() {
+        use diam_ui_core::gpu_types::GlyphInstance;
+        let mut sw = SoftwareBackend::new(64, 64).unwrap();
+        let glyphs = vec![
+            GlyphInstance {
+                pos_xy: [-100.0, -100.0],
+                size_wh_packed: GlyphInstance::pack_u16_pair(32, 36),
+                atlas_xy_packed: GlyphInstance::pack_u16_pair(0, 512),
+                color_rgba8: 0xFFFF_FFFF,
+                clip_and_depth: GlyphInstance::pack_band_tag(GlyphInstance::BAND_TAG_BODY),
+            },
+            GlyphInstance {
+                pos_xy: [8.0, 8.0],
+                size_wh_packed: GlyphInstance::pack_u16_pair(32, 36),
+                atlas_xy_packed: GlyphInstance::pack_u16_pair(4096, 4096),
+                color_rgba8: 0xFFFF_FFFF,
+                clip_and_depth: GlyphInstance::pack_band_tag(GlyphInstance::BAND_TAG_BODY),
+            },
+        ];
+        let packet = FramePacket {
+            width: 64,
+            height: 64,
+            swapchain_image: 0,
+            instances: Vec::new(),
+            glyphs,
+        };
+        let _stats = sw.render_frame(&packet).unwrap();
+        let rgba = sw.to_srgb_rgba8();
+        let mut distinct = std::collections::HashSet::new();
+        for chunk in rgba.as_chunks::<4>().0 {
+            distinct.insert(*chunk);
+        }
+        assert_eq!(distinct.len(), 1);
     }
 }

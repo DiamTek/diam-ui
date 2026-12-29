@@ -152,18 +152,168 @@ impl App {
         }
     }
 
-    /// Opens a live platform window (`Win32Window` on Windows, `X11Window` on Linux),
-    /// initializes [`diam_ui_gpu::GpuContext`] with its native window handle (selecting
-    /// `VulkanBackend` when available with automatic `SoftwareBackend` fallback), invokes
-    /// `root` to build the initial scene instances, and runs the event/present loop until
-    /// window close.
+    /// Opens a live platform window and runs an interactive event/render loop until close.
+    /// The `build_frame` callback receives pending `InputEvent`s, viewport `(width, height)`,
+    /// the current frame index, last `FrameStats`, and the active backend name (`"Vulkan"` or
+    /// `"Software"`), returning the new `(instances, glyphs)` for the frame.
     ///
     /// # Errors
     ///
     /// Returns [`DiamUiError`] if window creation, GPU initialization, or frame rendering fails.
-    pub fn run<F>(self, root: F) -> Result<FlightRecorder, DiamUiError>
+    #[allow(clippy::too_many_lines)]
+    pub fn run_interactive<F>(self, mut build_frame: F) -> Result<FlightRecorder, DiamUiError>
     where
-        F: FnOnce(&AppConfig) -> Vec<diam_ui_core::gpu_types::UiInstance>,
+        F: FnMut(
+            &[diam_ui_hal::InputEvent],
+            u32,
+            u32,
+            u64,
+            &diam_ui_gpu::FrameStats,
+            &str,
+        ) -> (
+            Vec<diam_ui_core::gpu_types::UiInstance>,
+            Vec<diam_ui_core::gpu_types::GlyphInstance>,
+        ),
+    {
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            use diam_ui_gpu::{FrameStats, RenderBackend};
+
+            let width = self.config.width.max(1);
+            let height = self.config.height.max(1);
+            let mut recorder = FlightRecorder::new();
+            let mut gpu = diam_ui_gpu::GpuContext::new(width, height, true)?;
+            let last_stats = FrameStats::default();
+            let (instances, glyphs) = build_frame(&[], width, height, 0, &last_stats, "Software");
+            let packet = diam_ui_gpu::FramePacket {
+                width,
+                height,
+                swapchain_image: 0,
+                instances,
+                glyphs,
+            };
+            let stats = gpu.render_frame(&packet)?;
+            recorder.record(FlightFrame {
+                frame_index: 0,
+                frame_ms: stats.frame_ms,
+                dirty_tiles: u32::try_from(stats.dirty_tiles).unwrap_or(u32::MAX),
+            });
+            return Ok(recorder);
+        }
+
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            use diam_ui_gpu::{FramePacket, FrameStats, GpuContext, RenderBackend};
+            use diam_ui_hal::{InputEvent, PlatformWindow, WindowConfig};
+
+            let win_cfg = WindowConfig {
+                title: self.config.title.clone(),
+                width: self.config.width,
+                height: self.config.height,
+                backdrop: self.config.backdrop,
+                resizable: true,
+            };
+
+            #[cfg(target_os = "windows")]
+            let mut window = diam_ui_hal::win32::Win32Window::new(&win_cfg)?;
+            #[cfg(target_os = "linux")]
+            let mut window = diam_ui_hal::x11::X11Window::new(&win_cfg)?;
+
+            let (mut width, mut height) = window.physical_size();
+            let handle = window.native_handle();
+            let mut gpu = GpuContext::new_with_handle(width.max(1), height.max(1), handle, true)?;
+            let backend_name = if gpu.software_rgba8().is_some() {
+                "Software"
+            } else {
+                "Vulkan 1.3"
+            };
+            let mut recorder = FlightRecorder::new();
+            let mut frame_index: u64 = 0;
+            let mut last_stats = FrameStats::default();
+            let mut dirty = true;
+
+            loop {
+                let events = window.poll_events();
+                let mut should_close = false;
+                let mut has_input = false;
+                for ev in &events {
+                    match *ev {
+                        InputEvent::CloseRequested => should_close = true,
+                        InputEvent::Resize {
+                            width: nw,
+                            height: nh,
+                            ..
+                        } => {
+                            width = nw;
+                            height = nh;
+                            if width > 0 && height > 0 {
+                                let _ = gpu.resize(width, height);
+                                dirty = true;
+                            }
+                        }
+                        InputEvent::PointerButton { .. }
+                        | InputEvent::PointerMove { .. }
+                        | InputEvent::Scroll { .. }
+                        | InputEvent::Key { .. } => {
+                            has_input = true;
+                            dirty = true;
+                        }
+                    }
+                }
+                if should_close {
+                    break;
+                }
+                if (dirty || has_input) && width > 0 && height > 0 {
+                    let (instances, glyphs) = build_frame(
+                        &events,
+                        width,
+                        height,
+                        frame_index,
+                        &last_stats,
+                        backend_name,
+                    );
+                    let packet = FramePacket {
+                        width,
+                        height,
+                        swapchain_image: usize::try_from(frame_index % 2).unwrap_or(0),
+                        instances,
+                        glyphs,
+                    };
+                    let stats = gpu.render_frame(&packet)?;
+                    if let Some(rgba) = gpu.software_rgba8() {
+                        window.present_software_rgba(width, height, &rgba);
+                    }
+                    last_stats = stats;
+                    recorder.record(FlightFrame {
+                        frame_index,
+                        frame_ms: stats.frame_ms,
+                        dirty_tiles: u32::try_from(stats.dirty_tiles).unwrap_or(u32::MAX),
+                    });
+                    frame_index = frame_index.saturating_add(1);
+                    dirty = false;
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+            }
+            let _ = win_cfg;
+            Ok(recorder)
+        }
+    }
+
+    /// Opens a live platform window and runs the event/present loop until close,
+    /// rendering both panel `UiInstance` geometry and `GlyphInstance` text emitted by `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DiamUiError`] if window creation, GPU initialization, or frame rendering fails.
+    pub fn run_scene<F>(self, root: F) -> Result<FlightRecorder, DiamUiError>
+    where
+        F: FnOnce(
+            &AppConfig,
+        ) -> (
+            Vec<diam_ui_core::gpu_types::UiInstance>,
+            Vec<diam_ui_core::gpu_types::GlyphInstance>,
+        ),
     {
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
@@ -171,7 +321,7 @@ impl App {
 
             let width = self.config.width.max(1);
             let height = self.config.height.max(1);
-            let instances = root(&self.config);
+            let (instances, glyphs) = root(&self.config);
             let mut recorder = FlightRecorder::new();
             let mut gpu = diam_ui_gpu::GpuContext::new(width, height, true)?;
             let packet = diam_ui_gpu::FramePacket {
@@ -179,7 +329,7 @@ impl App {
                 height,
                 swapchain_image: 0,
                 instances,
-                glyphs: Vec::new(),
+                glyphs,
             };
             let stats = gpu.render_frame(&packet)?;
             recorder.record(FlightFrame {
@@ -211,7 +361,7 @@ impl App {
             let (mut width, mut height) = window.physical_size();
             let handle = window.native_handle();
             let mut gpu = GpuContext::new_with_handle(width.max(1), height.max(1), handle, true)?;
-            let instances = root(&self.config);
+            let (instances, glyphs) = root(&self.config);
             let mut recorder = FlightRecorder::new();
             let mut frame_index: u64 = 0;
             let mut dirty = true;
@@ -251,7 +401,7 @@ impl App {
                         height,
                         swapchain_image: usize::try_from(frame_index % 2).unwrap_or(0),
                         instances: instances.clone(),
-                        glyphs: Vec::new(),
+                        glyphs: glyphs.clone(),
                     };
                     let stats = gpu.render_frame(&packet)?;
                     if let Some(rgba) = gpu.software_rgba8() {
@@ -273,6 +423,22 @@ impl App {
         }
     }
 
+    /// Opens a live platform window (`Win32Window` on Windows, `X11Window` on Linux),
+    /// initializes [`diam_ui_gpu::GpuContext`] with its native window handle (selecting
+    /// `VulkanBackend` when available with automatic `SoftwareBackend` fallback), invokes
+    /// `root` to build the initial scene instances, and runs the event/present loop until
+    /// window close.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DiamUiError`] if window creation, GPU initialization, or frame rendering fails.
+    pub fn run<F>(self, root: F) -> Result<FlightRecorder, DiamUiError>
+    where
+        F: FnOnce(&AppConfig) -> Vec<diam_ui_core::gpu_types::UiInstance>,
+    {
+        self.run_scene(|cfg| (root(cfg), Vec::new()))
+    }
+
     /// Executes `frame_count` headless frames through `GpuContext` (Vulkan probe +
     /// automatic `diam-ui-sw` fallback), recording each frame into a [`FlightRecorder`].
     ///
@@ -284,6 +450,20 @@ impl App {
         frame_count: usize,
         instances: &[diam_ui_core::gpu_types::UiInstance],
     ) -> Result<FlightRecorder, DiamUiError> {
+        self.run_headless_scene(frame_count, instances, &[])
+    }
+
+    /// Executes `frame_count` headless frames with both panel instances and `R8` text glyphs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DiamUiError`] if shader verification, GPU context creation, or rendering fails.
+    pub fn run_headless_scene(
+        &self,
+        frame_count: usize,
+        instances: &[diam_ui_core::gpu_types::UiInstance],
+        glyphs: &[diam_ui_core::gpu_types::GlyphInstance],
+    ) -> Result<FlightRecorder, DiamUiError> {
         use diam_ui_gpu::{FramePacket, GpuContext, RenderBackend};
 
         let mut gpu = GpuContext::new(self.config.width, self.config.height, true)?;
@@ -294,7 +474,7 @@ impl App {
                 height: self.config.height,
                 swapchain_image: idx % 2,
                 instances: instances.to_vec(),
-                glyphs: Vec::new(),
+                glyphs: glyphs.to_vec(),
             };
             let stats = gpu.render_frame(&packet)?;
             recorder.record(FlightFrame {
