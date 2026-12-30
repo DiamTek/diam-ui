@@ -662,23 +662,6 @@ fn build_showcase_scene(
         ]
     };
 
-    // Soft multi-ring radial ambient bloom behind the Liquid Glass & Acrylic cards
-    // (explicit zero-alpha border prevents `SdfInstance` from drawing wireframe outlines).
-    let glass_card = layout.card_rects[1];
-    let bloom_x = glass_card.x + glass_card.w * 0.65;
-    let bloom_y = glass_card.y + glass_card.h * 0.65;
-    for (r, alpha) in [(220.0_f32, 0.016_f32), (150.0, 0.022), (90.0, 0.026)] {
-        push_rect_styled(
-            &mut instances,
-            RectF::new(bloom_x - r, bloom_y - r, r * 2.0, r * 2.0),
-            r,
-            [0.14, 0.46, 0.96, alpha],
-            [0.14, 0.46, 0.96, 0.0],
-            MATERIAL_SOLID,
-            1.0,
-        );
-    }
-
     // Single continuous full-window deep dark Acrylic shell (extended 2 px past edges for zero
     // AA seams) with a clearly lighter, borderless rounded top-left inner content pane on top.
     let _ = (rail_bg, divider_color);
