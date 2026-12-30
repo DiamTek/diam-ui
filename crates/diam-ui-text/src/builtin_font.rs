@@ -784,10 +784,118 @@ fn fill_three_band_regions(atlas: &mut [u8], atlas_dim: usize) {
                 }
             }
         }
+        // Populate Microsoft Windows 11 Segoe Fluent Icons caption glyphs
+        // (`E921` Minimize, `E922` Maximize, `E923` Restore, `E8BB` Close) at `y = 200..224`,
+        // falling back to analytical vector icons on Linux/macOS/mobile/WASM.
+        let mut icons_loaded = false;
+        for icon_path in [
+            "C:\\Windows\\Fonts\\SegoeIcons.ttf",
+            "C:\\Windows\\Fonts\\segmdl2.ttf",
+        ] {
+            if let Ok(icon_bytes) = std::fs::read(icon_path)
+                && let Ok(icon_face) = crate::parser::FontFace::parse(&icon_bytes)
+            {
+                let icons = ['\u{E921}', '\u{E922}', '\u{E923}', '\u{E8BB}'];
+                for (i, ch) in icons.into_iter().enumerate() {
+                    let gid = icon_face.glyph_index(ch);
+                    let Ok(rast) = crate::rasterizer::rasterize_glyph(&icon_face, gid, 13.0, 1.0)
+                    else {
+                        continue;
+                    };
+                    let rw = usize::try_from(rast.width).unwrap_or(0);
+                    let rh = usize::try_from(rast.height).unwrap_or(0);
+                    if rw == 0 || rh == 0 {
+                        continue;
+                    }
+                    let cell_x = i * 24;
+                    let cell_y = 200_usize;
+                    let pad_x = 24_usize.saturating_sub(rw) / 2;
+                    let pad_y = 24_usize.saturating_sub(rh) / 2;
+                    for sy in 0..rh.min(24) {
+                        for sx in 0..rw.min(24) {
+                            if let Some(&cov) = rast.coverage.get(sy * rw + sx) {
+                                let off = (cell_y + pad_y + sy)
+                                    .saturating_mul(atlas_dim)
+                                    .saturating_add(cell_x + pad_x + sx);
+                                if let Some(cell) = atlas.get_mut(off) {
+                                    *cell = boost_alpha_gamma(cov);
+                                }
+                            }
+                        }
+                    }
+                }
+                icons_loaded = true;
+                break;
+            }
+        }
+        if !icons_loaded {
+            fill_caption_icons_fallback(atlas, atlas_dim);
+        }
         return;
     }
 
     fill_three_band_fallback(atlas, atlas_dim);
+    fill_caption_icons_fallback(atlas, atlas_dim);
+}
+
+/// Cross-platform analytical SDF fallback for the 4 caption icons (`y = 200..224`)
+/// on Linux, macOS, Android, WASM, and `#![no_std]` targets.
+fn fill_caption_icons_fallback(atlas: &mut [u8], atlas_dim: usize) {
+    let icon_defs: [GlyphDef; 4] = [
+        // 0: Minimize
+        GlyphDef {
+            advance: 12.0,
+            prims: &[Prim::Line(0.20, 0.50, 0.80, 0.50)],
+        },
+        // 1: Maximize
+        GlyphDef {
+            advance: 12.0,
+            prims: &[
+                Prim::Line(0.22, 0.22, 0.78, 0.22),
+                Prim::Line(0.78, 0.22, 0.78, 0.78),
+                Prim::Line(0.78, 0.78, 0.22, 0.78),
+                Prim::Line(0.22, 0.78, 0.22, 0.22),
+            ],
+        },
+        // 2: Restore
+        GlyphDef {
+            advance: 12.0,
+            prims: &[
+                Prim::Line(0.20, 0.34, 0.66, 0.34),
+                Prim::Line(0.66, 0.34, 0.66, 0.80),
+                Prim::Line(0.66, 0.80, 0.20, 0.80),
+                Prim::Line(0.20, 0.80, 0.20, 0.34),
+                Prim::Line(0.34, 0.20, 0.80, 0.20),
+                Prim::Line(0.80, 0.20, 0.80, 0.66),
+            ],
+        },
+        // 3: Close
+        GlyphDef {
+            advance: 12.0,
+            prims: &[
+                Prim::Line(0.22, 0.22, 0.78, 0.78),
+                Prim::Line(0.78, 0.22, 0.22, 0.78),
+            ],
+        },
+    ];
+    for (i, def) in icon_defs.iter().enumerate() {
+        let cell_x = i * 24;
+        let cell_y = 200_usize;
+        for py in 0..24_usize {
+            #[allow(clippy::cast_precision_loss)]
+            let ny = (py as f32 + 0.5) / 24.0;
+            for px in 0..24_usize {
+                #[allow(clippy::cast_precision_loss)]
+                let nx = (px as f32 + 0.5) / 24.0;
+                let alpha = eval_glyph_sdf(def, nx, ny);
+                if alpha > 0
+                    && let Some(cell) = atlas.get_mut((cell_y + py) * atlas_dim + cell_x + px)
+                {
+                    *cell = alpha;
+                }
+            }
+        }
+    }
 }
 
 /// Fills an `atlas_dim × atlas_dim` `R8` coverage buffer with all 95 printable
@@ -852,6 +960,29 @@ pub fn fill_builtin_atlas_r8(atlas: &mut [u8], atlas_dim: usize) {
             }
         }
     }
+}
+
+/// Emits a single centered `24×24` Windows 11 Segoe Fluent Icons caption glyph
+/// (`0` = Minimize, `1` = Maximize, `2` = Restore, `3` = Close) from the built-in atlas.
+pub fn emit_caption_icon_glyph(
+    icon: u8,
+    center_x: f32,
+    center_y: f32,
+    color_rgba8: u32,
+    out: &mut Vec<GlyphInstance>,
+) {
+    if icon > 3 || !center_x.is_finite() || !center_y.is_finite() {
+        return;
+    }
+    let cell_x = u16::from(icon) * 24;
+    let cell_y = 200_u16;
+    out.push(GlyphInstance {
+        pos_xy: [round_f32(center_x - 12.0), round_f32(center_y - 11.0)],
+        size_wh_packed: GlyphInstance::pack_u16_pair(24, 28),
+        atlas_xy_packed: GlyphInstance::pack_u16_pair(cell_x, cell_y),
+        color_rgba8,
+        clip_and_depth: GlyphInstance::pack_band_tag(GlyphInstance::BAND_TAG_CAPTION),
+    });
 }
 
 #[inline]

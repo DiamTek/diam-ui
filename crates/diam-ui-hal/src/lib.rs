@@ -168,6 +168,17 @@ pub enum InputEvent {
     CloseRequested,
 }
 
+/// Native window caption action requested by a custom titlebar or application command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowAction {
+    /// Minimize the window to the taskbar or dock.
+    Minimize,
+    /// Toggle between maximized and restored window states.
+    ToggleMaximize,
+    /// Request closing the window.
+    Close,
+}
+
 /// Sub-frame pointer move coalescer that collapses consecutive `PointerMove` events
 /// for the same `pointer_id` into the latest position.
 #[derive(Clone, Debug, Default)]
@@ -331,6 +342,20 @@ pub trait PlatformWindow {
     /// Presents an sRGB `RGBA8` software framebuffer directly to the window surface
     /// when running in `diam-ui-sw` fallback mode.
     fn present_software_rgba(&mut self, _width: u32, _height: u32, _rgba: &[u8]) {}
+
+    /// Updates the native window's dark/light frame and backdrop polarity when supported.
+    fn set_dark_mode(&mut self, _dark_mode: bool) {}
+
+    /// Updates the native window's system backdrop material mode when supported.
+    fn set_backdrop_mode(&mut self, _mode: BackdropMode) {}
+
+    /// Returns `true` when the native window is currently maximized.
+    fn is_maximized(&self) -> bool {
+        false
+    }
+
+    /// Performs a native window caption action when supported.
+    fn perform_window_action(&mut self, _action: WindowAction) {}
 }
 
 /// Probes the host operating system's live power state using native FFI or sysfs.

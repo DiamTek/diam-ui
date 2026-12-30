@@ -20,6 +20,21 @@
 
 use core::mem::{align_of, offset_of, size_of};
 
+/// Canonical material ID: opaque / solid Early-Z rounded rectangle (`Accent Solid`).
+pub const MATERIAL_SOLID: u32 = 0;
+/// Canonical material ID: refractive Liquid Glass (Fresnel glow + directional catch-light + chromatic rim).
+pub const MATERIAL_LIQUID_GLASS: u32 = 1;
+/// Canonical material ID: 4-layer frosted Acrylic (drop shadow, luminosity/exclusion tint, micro-grain, hairline border).
+pub const MATERIAL_ACRYLIC: u32 = 2;
+/// Canonical material ID: Mica elevation surface (vertical sheen + soft border lift).
+pub const MATERIAL_MICA: u32 = 3;
+/// Bitmask covering the 2-bit canonical material ID field.
+pub const MATERIAL_KIND_MASK: u32 = 0x3;
+/// Opt-in flag in [`UiInstance::material_flags`] enabling a subtle downward Fluent 2 elevation shadow.
+pub const MATERIAL_FLAG_ELEVATION_SHADOW: u32 = 1 << 8;
+/// Bit shift for the pass-kind material ID slot inside [`UiInstance::material_flags`].
+pub const MATERIAL_KIND_SHIFT: u32 = 12;
+
 /// 96-byte panel / Acrylic / Liquid Glass instance uploaded to the GPU.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[repr(C, align(16))]
@@ -55,6 +70,279 @@ const _: () = assert!(offset_of!(UiInstance, material_flags) == 0x50);
 const _: () = assert!(offset_of!(UiInstance, refraction_ior) == 0x54);
 const _: () = assert!(offset_of!(UiInstance, depth_and_rim) == 0x58);
 const _: () = assert!(offset_of!(UiInstance, custom_offset) == 0x5C);
+
+impl UiInstance {
+    /// Encodes a canonical material ID (`0..=3`) into both the low material-ID bits
+    /// (`0..=1`) and the pass-kind bits (`12..=13`) of [`Self::material_flags`].
+    #[must_use]
+    pub const fn pack_material_flags(material_kind: u32) -> u32 {
+        let k = material_kind & MATERIAL_KIND_MASK;
+        k | (k << MATERIAL_KIND_SHIFT)
+    }
+
+    /// Returns the canonical material ID (`0..=3`) encoded in [`Self::material_flags`],
+    /// preferring pass-kind bits (`12..=13`) when non-zero and falling back to bits `0..=1`.
+    #[must_use]
+    pub const fn material_kind(self) -> u32 {
+        let hi = (self.material_flags >> MATERIAL_KIND_SHIFT) & MATERIAL_KIND_MASK;
+        if hi != 0 {
+            hi
+        } else {
+            self.material_flags & MATERIAL_KIND_MASK
+        }
+    }
+
+    /// Returns a copy of `self` with its canonical material ID replaced.
+    #[must_use]
+    pub const fn with_material_kind(mut self, material_kind: u32) -> Self {
+        let clear_mask = MATERIAL_KIND_MASK | (MATERIAL_KIND_MASK << MATERIAL_KIND_SHIFT);
+        self.material_flags =
+            (self.material_flags & !clear_mask) | Self::pack_material_flags(material_kind);
+        self
+    }
+
+    /// Returns the low 16-bit Early-Z layer depth from [`Self::depth_and_rim`].
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn depth(self) -> u16 {
+        (self.depth_and_rim & 0xFFFF) as u16
+    }
+
+    /// Packs a 16-bit Early-Z depth (low) and an explicit border width in quarter-pixels (high).
+    /// Passing a non-positive or non-finite `border_width_px` stores `0`, selecting the material default.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn pack_depth_and_rim_px(depth: u16, border_width_px: f32) -> u32 {
+        let rim_qpx = if border_width_px.is_finite() && border_width_px > 0.0 {
+            ((border_width_px * 4.0).clamp(1.0, f32::from(u16::MAX)) + 0.5) as u16
+        } else {
+            0
+        };
+        u32::from(depth) | (u32::from(rim_qpx) << 16)
+    }
+
+    /// Decodes an explicit border width in pixels from the high 16 bits of [`Self::depth_and_rim`],
+    /// returning `None` when the high 16 bits are `0`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn explicit_border_width_px(self) -> Option<f32> {
+        let rim_qpx = (self.depth_and_rim >> 16) as u16;
+        if rim_qpx == 0 {
+            None
+        } else {
+            Some(f32::from(rim_qpx) * 0.25)
+        }
+    }
+}
+
+/// 96-byte canonical GPU SDF push-constant / storage instance matching the exact
+/// 6-`vec4` contract shared by Vulkan SPIR-V 1.6, Metal MSL, and WebGPU WGSL shaders.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C, align(16))]
+pub struct SdfInstance {
+    /// NDC quad bounds `[x, y, width, height]`.
+    pub rect_ndc: [f32; 4],
+    /// Straight-alpha fill/tint RGBA color (never clamped to `1.0`).
+    pub fill_color: [f32; 4],
+    /// Per-corner radii `[tl, tr, br, bl]` in physical pixels.
+    pub corner_radius: [f32; 4],
+    /// Straight-alpha border / hairline rim RGBA color.
+    pub border_color: [f32; 4],
+    /// Material parameters: `[border_width_px, shadow_blur_px, material_kind, specular_strength]`.
+    pub params: [f32; 4],
+    /// Quad dimensions and optics: `[quad_width_px, quad_height_px, time, ior]`.
+    pub size_and_ior: [f32; 4],
+}
+
+const _: () = assert!(size_of::<SdfInstance>() == 96);
+const _: () = assert!(align_of::<SdfInstance>() == 16);
+const _: () = assert!(offset_of!(SdfInstance, rect_ndc) == 0x00);
+const _: () = assert!(offset_of!(SdfInstance, fill_color) == 0x10);
+const _: () = assert!(offset_of!(SdfInstance, corner_radius) == 0x20);
+const _: () = assert!(offset_of!(SdfInstance, border_color) == 0x30);
+const _: () = assert!(offset_of!(SdfInstance, params) == 0x40);
+const _: () = assert!(offset_of!(SdfInstance, size_and_ior) == 0x50);
+
+impl SdfInstance {
+    /// Returns the canonical default border color for `material_kind`.
+    #[must_use]
+    pub const fn default_border_color(material_kind: u32, rim_active: bool) -> [f32; 4] {
+        match material_kind & MATERIAL_KIND_MASK {
+            MATERIAL_LIQUID_GLASS => {
+                if rim_active {
+                    [1.0, 1.0, 1.0, 0.34]
+                } else {
+                    [1.0, 1.0, 1.0, 0.08]
+                }
+            }
+            MATERIAL_ACRYLIC => {
+                if rim_active {
+                    [1.0, 1.0, 1.0, 0.28]
+                } else {
+                    [1.0, 1.0, 1.0, 0.07]
+                }
+            }
+            MATERIAL_MICA => [1.0, 1.0, 1.0, 0.14],
+            _ => [1.0, 1.0, 1.0, 0.08],
+        }
+    }
+
+    /// Converts a [`UiInstance`] into the canonical 96-byte [`SdfInstance`] for GPU upload.
+    ///
+    /// For [`MATERIAL_ACRYLIC`], expands the quad bounds on all four sides by up to `10.0 px`
+    /// so Layer 1's ambient drop shadow renders cleanly without clipping at the card edge.
+    #[must_use]
+    pub fn from_ui_instance(inst: &UiInstance, viewport_w: f32, viewport_h: f32) -> Self {
+        let finite_or = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
+        let fb_w = finite_or(viewport_w, 1.0).max(1.0);
+        let fb_h = finite_or(viewport_h, 1.0).max(1.0);
+        let [bx, by] = [
+            finite_or(inst.bounds[0], 0.0),
+            finite_or(inst.bounds[1], 0.0),
+        ];
+        let bw = finite_or(inst.bounds[2], 0.0).max(0.0);
+        let bh = finite_or(inst.bounds[3], 0.0).max(0.0);
+        let mat_kind = inst.material_kind();
+        let ior = if inst.refraction_ior.is_finite() {
+            inst.refraction_ior.max(1.0)
+        } else {
+            1.0
+        };
+        let rim_active = ior > 1.01;
+        let has_explicit_border = inst.border_rgba[0] != 0.0
+            || inst.border_rgba[1] != 0.0
+            || inst.border_rgba[2] != 0.0
+            || inst.border_rgba[3] != 0.0;
+        let border_color = if has_explicit_border {
+            inst.border_rgba
+        } else {
+            Self::default_border_color(mat_kind, rim_active)
+        };
+        let default_bw = match mat_kind {
+            MATERIAL_LIQUID_GLASS => {
+                if rim_active {
+                    1.35
+                } else {
+                    0.75
+                }
+            }
+            _ => 1.0,
+        };
+        let border_width_px = inst.explicit_border_width_px().unwrap_or(default_bw);
+        let shadow_blur_px = if (inst.material_flags & MATERIAL_FLAG_ELEVATION_SHADOW) != 0 {
+            (bw.min(bh) * 0.25).min(12.0)
+        } else {
+            0.0
+        };
+        let specular_strength = match mat_kind {
+            MATERIAL_LIQUID_GLASS => {
+                if rim_active {
+                    0.45
+                } else {
+                    0.08
+                }
+            }
+            MATERIAL_ACRYLIC => {
+                if rim_active {
+                    0.18
+                } else {
+                    0.05
+                }
+            }
+            MATERIAL_MICA => 0.08,
+            _ => 0.0,
+        };
+        let qx = bx - shadow_blur_px;
+        let qy = by - shadow_blur_px;
+        let qw = (bw + shadow_blur_px * 2.0).max(1.0);
+        let qh = (bh + shadow_blur_px * 2.0).max(1.0);
+        let half_min = (qw * 0.5 - shadow_blur_px)
+            .min(qh * 0.5 - shadow_blur_px)
+            .max(0.0);
+        let corner_radius = inst.corner_radii.map(|r| {
+            if r.is_finite() {
+                r.clamp(0.0, half_min)
+            } else {
+                0.0
+            }
+        });
+        let mat_f32 = match mat_kind {
+            MATERIAL_LIQUID_GLASS => 1.0_f32,
+            MATERIAL_ACRYLIC => 2.0_f32,
+            MATERIAL_MICA => 3.0_f32,
+            _ => 0.0_f32,
+        };
+        Self {
+            rect_ndc: [
+                (qx / fb_w) * 2.0 - 1.0,
+                (qy / fb_h) * 2.0 - 1.0,
+                (qw / fb_w) * 2.0,
+                (qh / fb_h) * 2.0,
+            ],
+            fill_color: inst.tint_rgba,
+            corner_radius,
+            border_color,
+            params: [border_width_px, shadow_blur_px, mat_f32, specular_strength],
+            size_and_ior: [qw, qh, 0.0, ior],
+        }
+    }
+
+    /// Returns the canonical material ID (`0..=3`) stored in `params[2]`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn material_kind(&self) -> u32 {
+        ((self.params[2].clamp(0.0, 3.0) + 0.5) as u32) & MATERIAL_KIND_MASK
+    }
+
+    /// Returns the border width in physical pixels (`params[0]`).
+    #[must_use]
+    pub const fn border_width_px(&self) -> f32 {
+        self.params[0]
+    }
+
+    /// Returns the drop-shadow blur padding in physical pixels (`params[1]`).
+    #[must_use]
+    pub const fn shadow_blur_px(&self) -> f32 {
+        self.params[1]
+    }
+
+    /// Returns the specular highlight strength (`params[3]`).
+    #[must_use]
+    pub const fn specular_strength(&self) -> f32 {
+        self.params[3]
+    }
+
+    /// Flattens this [`SdfInstance`] into a 24-float array matching the 96-byte GPU push-constant block.
+    #[must_use]
+    pub const fn to_f32_array(self) -> [f32; 24] {
+        [
+            self.rect_ndc[0],
+            self.rect_ndc[1],
+            self.rect_ndc[2],
+            self.rect_ndc[3],
+            self.fill_color[0],
+            self.fill_color[1],
+            self.fill_color[2],
+            self.fill_color[3],
+            self.corner_radius[0],
+            self.corner_radius[1],
+            self.corner_radius[2],
+            self.corner_radius[3],
+            self.border_color[0],
+            self.border_color[1],
+            self.border_color[2],
+            self.border_color[3],
+            self.params[0],
+            self.params[1],
+            self.params[2],
+            self.params[3],
+            self.size_and_ior[0],
+            self.size_and_ior[1],
+            self.size_and_ior[2],
+            self.size_and_ior[3],
+        ]
+    }
+}
 
 /// 24-byte compact text glyph instance for 4x bandwidth savings over [`UiInstance`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -197,16 +485,67 @@ impl GlyphInstance {
 
 #[cfg(test)]
 mod tests {
-    use super::{GlyphInstance, UiInstance};
+    use super::{
+        GlyphInstance, MATERIAL_ACRYLIC, MATERIAL_LIQUID_GLASS, MATERIAL_MICA, MATERIAL_SOLID,
+        SdfInstance, UiInstance,
+    };
     use core::mem::{align_of, size_of};
 
     #[test]
     fn gpu_instance_layouts_match_spec() {
         assert_eq!(size_of::<UiInstance>(), 96);
         assert_eq!(align_of::<UiInstance>(), 16);
+        assert_eq!(size_of::<SdfInstance>(), 96);
+        assert_eq!(align_of::<SdfInstance>(), 16);
         assert_eq!(size_of::<GlyphInstance>(), 24);
         assert_eq!(align_of::<GlyphInstance>(), 4);
         assert_eq!(GlyphInstance::pack_u16_pair(0x00AB, 0x00CD), 0x00CD_00AB);
+    }
+
+    #[test]
+    fn canonical_material_constants_and_sdf_instance_roundtrip() {
+        assert_eq!(MATERIAL_SOLID, 0);
+        assert_eq!(MATERIAL_LIQUID_GLASS, 1);
+        assert_eq!(MATERIAL_ACRYLIC, 2);
+        assert_eq!(MATERIAL_MICA, 3);
+
+        for kind in [
+            MATERIAL_SOLID,
+            MATERIAL_LIQUID_GLASS,
+            MATERIAL_ACRYLIC,
+            MATERIAL_MICA,
+        ] {
+            let ui = UiInstance {
+                bounds: [100.0, 80.0, 200.0, 120.0],
+                corner_radii: [12.0, 12.0, 12.0, 12.0],
+                tint_rgba: [0.2, 0.3, 0.4, 0.42],
+                refraction_ior: 1.45,
+                material_flags: UiInstance::pack_material_flags(kind),
+                depth_and_rim: UiInstance::pack_depth_and_rim_px(7, 1.5),
+                ..UiInstance::default()
+            };
+            assert_eq!(ui.material_kind(), kind);
+            assert_eq!(ui.depth(), 7);
+            assert_eq!(ui.explicit_border_width_px(), Some(1.5));
+
+            let sdf = SdfInstance::from_ui_instance(&ui, 1280.0, 720.0);
+            assert_eq!(sdf.material_kind(), kind);
+            assert!((sdf.border_width_px() - 1.5).abs() < 1e-6);
+            assert!((sdf.fill_color[3] - 0.42).abs() < 1e-6);
+            assert!((sdf.shadow_blur_px() - 0.0).abs() < 1e-6);
+            assert!((sdf.size_and_ior[0] - 200.0).abs() < 1e-6);
+            assert!((sdf.size_and_ior[1] - 120.0).abs() < 1e-6);
+
+            let switched = ui.with_material_kind(MATERIAL_MICA);
+            assert_eq!(switched.material_kind(), MATERIAL_MICA);
+        }
+
+        // Legacy shift-only encoding remains readable.
+        let legacy = UiInstance {
+            material_flags: MATERIAL_ACRYLIC << 12,
+            ..UiInstance::default()
+        };
+        assert_eq!(legacy.material_kind(), MATERIAL_ACRYLIC);
     }
 
     #[test]
@@ -293,6 +632,52 @@ mod tests {
                     assert_eq!(g.depth(), depth.min(GlyphInstance::MAX_DEPTH));
                     assert_eq!(g.band_tag(), tag);
                     assert_eq!(g.atlas_wh(), expected_wh);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sdf_instance_clamps_edge_case_radii_and_thin_bounds() {
+        let radii_cases = [
+            (0.0_f32, 0.0_f32),
+            (1.0, 1.0),
+            (-8.0, 0.0),
+            (f32::NAN, 0.0),
+            (9_999.0, 20.0),
+        ];
+        for (input_r, expected_std) in radii_cases {
+            let std_inst = UiInstance {
+                bounds: [10.0, 12.0, 80.0, 40.0],
+                corner_radii: [input_r; 4],
+                material_flags: UiInstance::pack_material_flags(MATERIAL_LIQUID_GLASS),
+                refraction_ior: 1.45,
+                ..UiInstance::default()
+            };
+            let sdf = SdfInstance::from_ui_instance(&std_inst, 1280.0, 720.0);
+            for r in sdf.corner_radius {
+                assert!((r - expected_std).abs() < 1e-6);
+            }
+            for vp in [1.0_f32, 1280.0] {
+                for bounds in [
+                    [0.0_f32, 0.0, 1.0, 24.0],
+                    [0.0, 0.0, 1.0, 1.0],
+                    [0.0, 0.0, 0.0, 0.0],
+                ] {
+                    let thin = UiInstance {
+                        bounds,
+                        corner_radii: [input_r; 4],
+                        material_flags: UiInstance::pack_material_flags(MATERIAL_LIQUID_GLASS),
+                        refraction_ior: 1.45,
+                        ..UiInstance::default()
+                    };
+                    let tsdf = SdfInstance::from_ui_instance(&thin, vp, vp);
+                    for r in tsdf.corner_radius {
+                        assert!(r.is_finite());
+                        assert!((0.0..=0.5).contains(&r));
+                    }
+                    assert!(tsdf.rect_ndc.iter().all(|v| v.is_finite()));
+                    assert!(tsdf.size_and_ior.iter().all(|v| v.is_finite()));
                 }
             }
         }

@@ -133,13 +133,14 @@ using namespace metal;
 
 struct UiInstanceIn {
     float4 bounds;
+    float4 clip_rect;
     float4 corner_radii;
     float4 tint_rgba;
-    float4 rim_rgba;
-    uint flags;
+    float4 border_rgba;
+    uint material_flags;
+    float refraction_ior;
     uint depth_and_rim;
-    float border_width_px;
-    float pad0;
+    uint custom_offset;
 };
 
 struct SdfVaryings {
@@ -148,10 +149,18 @@ struct SdfVaryings {
     float2 size_px;
     float radius_px;
     float border_width_px;
+    float shadow_blur_px;
+    uint material_kind;
+    float specular;
+    float ior;
     float4 tint_rgba;
-    float4 rim_rgba;
-    uint flags;
+    float4 border_rgba;
 };
+
+static inline uint decode_material_kind(uint material_flags) {
+    uint hi = (material_flags >> 12) & 0x3u;
+    return (hi != 0u) ? hi : (material_flags & 0x3u);
+}
 
 vertex SdfVaryings sdf_vertex(
     uint vertex_id [[vertex_id]],
@@ -164,38 +173,174 @@ vertex SdfVaryings sdf_vertex(
         float2(0.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0)
     };
     UiInstanceIn inst = instances[instance_id];
+    uint mat_kind = decode_material_kind(inst.material_flags);
+    bool rim_active = inst.refraction_ior > 1.01;
+    float min_half_dim = min(max(inst.bounds.z, 0.0), max(inst.bounds.w, 0.0));
+    float shadow_blur = (mat_kind == 2u)
+        ? min(min_half_dim * 0.25, 10.0)
+        : ((mat_kind == 1u) ? min(min_half_dim * 0.25, 12.0) : 0.0);
+    float2 origin_px = inst.bounds.xy - float2(shadow_blur);
+    float2 size_px = max(inst.bounds.zw + float2(shadow_blur * 2.0), float2(1.0));
     float2 uv = corners[vertex_id];
-    float2 pos_px = inst.bounds.xy + uv * inst.bounds.zw;
+    float2 pos_px = origin_px + uv * size_px;
     float2 ndc = (pos_px / max(viewport_px, float2(1.0))) * 2.0 - 1.0;
     ndc.y = -ndc.y;
+
+    float4 border = inst.border_rgba;
+    if (border.x == 0.0 && border.y == 0.0 && border.z == 0.0 && border.w == 0.0) {
+        if (mat_kind == 1u) {
+            border = float4(1.0, 1.0, 1.0, rim_active ? 0.34 : 0.08);
+        } else if (mat_kind == 2u) {
+            border = float4(1.0, 1.0, 1.0, rim_active ? 0.28 : 0.07);
+        } else if (mat_kind == 3u) {
+            border = float4(1.0, 1.0, 1.0, 0.14);
+        } else {
+            border = float4(1.0, 1.0, 1.0, 0.08);
+        }
+    }
+
+    uint rim_qpx = (inst.depth_and_rim >> 16) & 0xFFFFu;
+    float default_bw = (mat_kind == 1u) ? (rim_active ? 1.35 : 0.75) : 1.0;
+    float bw = (rim_qpx != 0u) ? (float(rim_qpx) * 0.25) : default_bw;
+    float spec = 0.0;
+    if (mat_kind == 1u) {
+        spec = rim_active ? 0.45 : 0.08;
+    } else if (mat_kind == 2u) {
+        spec = rim_active ? 0.18 : 0.05;
+    } else if (mat_kind == 3u) {
+        spec = 0.08;
+    }
 
     SdfVaryings out;
     out.position = float4(ndc, 0.0, 1.0);
     out.uv = uv;
-    out.size_px = inst.bounds.zw;
+    out.size_px = size_px;
     out.radius_px = inst.corner_radii.x;
-    out.border_width_px = max(inst.border_width_px, 1.0);
+    out.border_width_px = max(bw, 0.5);
+    out.shadow_blur_px = shadow_blur;
+    out.material_kind = mat_kind;
+    out.specular = spec;
+    out.ior = max(inst.refraction_ior, 1.0);
     out.tint_rgba = inst.tint_rgba;
-    out.rim_rgba = inst.rim_rgba;
-    out.flags = inst.flags;
+    out.border_rgba = border;
     return out;
 }
 
-fragment float4 sdf_fragment(SdfVaryings in [[stage_in]]) {
+fragment float4 sdf_fragment(
+    SdfVaryings in [[stage_in]],
+    texture2d<float, access::sample> backdrop_tex [[texture(0)]],
+    sampler backdrop_samp [[sampler(0)]]
+) {
     float2 half_size_px = in.size_px * 0.5;
+    float2 box_half = half_size_px - float2(in.shadow_blur_px);
     float2 p_px = (in.uv - 0.5) * in.size_px;
-    float r_px = clamp(in.radius_px, 0.0, min(half_size_px.x, half_size_px.y));
-    float2 q = abs(p_px) - half_size_px + float2(r_px);
+    float r_px = clamp(in.radius_px, 0.0, min(box_half.x, box_half.y));
+    float2 q = abs(p_px) - box_half + float2(r_px);
     float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r_px;
 
-    float alpha_outer = 1.0 - smoothstep(-0.75, 0.75, d);
-    float border_mask = smoothstep(-in.border_width_px - 0.75, -in.border_width_px + 0.75, d);
-    float specular = (1.0 - in.uv.y) * 0.28;
-    float3 base_rgb = in.tint_rgba.rgb;
-    float3 rim_rgb = in.rim_rgba.rgb + float3(specular);
-    float3 rgb = mix(base_rgb, rim_rgb, border_mask * in.rim_rgba.a);
-    float alpha = in.tint_rgba.a * alpha_outer;
-    return float4(rgb, alpha);
+    float cov = 1.0 - smoothstep(-0.75, 0.75, d);
+    float border_t = smoothstep(-in.border_width_px - 0.75, -in.border_width_px + 0.75, d);
+
+    // Material 2: 4-Layer Frosted Acrylic
+    if (in.material_kind == 2u) {
+        float fade_gate = smoothstep(0.0, 0.15, in.tint_rgba.a);
+        float a_sh = (1.0 - smoothstep(0.0, 10.0, d)) * 0.24 * (1.0 - cov) * fade_gate;
+        float top_t = 1.0 - in.uv.y;
+        float3 lum_grad = mix(in.tint_rgba.rgb * 0.94, in.tint_rgba.rgb * 1.08 + float3(0.025), top_t);
+        float3 lum_base = lum_grad * 0.97 + float3(0.015);
+        float grain_hash = fract(sin(dot(in.position.xy, float2(12.9898, 78.233))) * 43758.547);
+        float interior = 1.0 - smoothstep(-0.5, 0.0, d);
+        float grain = (grain_hash - 0.5) * 0.022 * interior;
+        float rim_gain = clamp(in.border_rgba.a * 3.0, 0.0, 1.0);
+        float hairline = smoothstep(-1.5, 0.0, d) * (1.0 - in.uv.y * 0.55) * rim_gain;
+        float3 in_rgb = clamp(lum_base + float3(grain) + in.border_rgba.rgb * (hairline * 0.28), float3(0.0), float3(1.0));
+        float a_clamped = clamp(in.tint_rgba.a, 0.0, 1.0);
+        float anchor_a = mix(0.48, 0.56, a_clamped);
+        float base_a = mix(a_clamped, anchor_a, 0.25) * fade_gate;
+        float in_a = clamp(base_a + hairline * 0.18 * fade_gate, 0.0, 1.0);
+        float a_fg = in_a * cov;
+        float total_a = clamp(a_fg + a_sh, 0.0, 1.0);
+        float3 premul = in_rgb * a_fg + float3(0.01, 0.015, 0.03) * a_sh;
+        return float4(clamp(premul / max(total_a, 0.0001), float3(0.0), float3(1.0)), total_a);
+    }
+
+    // Material 1: 4-Layer Optical Liquid Glass
+    if (in.material_kind == 1u) {
+        float fade_gate = smoothstep(0.0, 0.15, in.tint_rgba.a);
+        float a_sh = (1.0 - smoothstep(0.0, 12.0, d)) * 0.24 * (1.0 - cov) * fade_gate;
+        float2 viewport_est = max(
+            float2(float(backdrop_tex.get_width(0)), float(backdrop_tex.get_height(0))) * 2.0,
+            float2(2.0)
+        );
+        float2 screen_uv = clamp(in.position.xy / viewport_est, float2(0.002), float2(0.998));
+        float2 p_uv = in.uv - float2(0.5);
+        float p_uv_len = max(length(p_uv), 0.12);
+        float2 inward_dir = p_uv * (-1.0 / p_uv_len);
+        float lens_edge = smoothstep(-20.0, -0.5, d);
+        float ior_excess = clamp(in.ior - 1.0, 0.0, 0.6);
+        float refract_amp = 0.020 + ior_excess * 0.015;
+        float2 uv_base = screen_uv + inward_dir * (lens_edge * refract_amp);
+        float2 blur_step = float2(3.5) / viewport_est;
+        float4 tap0 = backdrop_tex.sample(backdrop_samp, clamp(uv_base, float2(0.002), float2(0.998)), level(0.0));
+        float4 tap1 = backdrop_tex.sample(backdrop_samp, clamp(uv_base + float2(blur_step.x, blur_step.y), float2(0.002), float2(0.998)), level(0.0));
+        float4 tap2 = backdrop_tex.sample(backdrop_samp, clamp(uv_base + float2(-blur_step.x, blur_step.y), float2(0.002), float2(0.998)), level(0.0));
+        float4 tap3 = backdrop_tex.sample(backdrop_samp, clamp(uv_base + float2(blur_step.x, -blur_step.y), float2(0.002), float2(0.998)), level(0.0));
+        float4 tap4 = backdrop_tex.sample(backdrop_samp, clamp(uv_base + float2(-blur_step.x, -blur_step.y), float2(0.002), float2(0.998)), level(0.0));
+        float4 blur5 = tap0 * 0.36 + (tap1 + tap2 + tap3 + tap4) * 0.16;
+        float2 disp_vec = inward_dir * (lens_edge * 0.003);
+        float4 tap_r = backdrop_tex.sample(backdrop_samp, clamp(uv_base + disp_vec, float2(0.002), float2(0.998)), level(0.0));
+        float4 tap_b = backdrop_tex.sample(backdrop_samp, clamp(uv_base - disp_vec, float2(0.002), float2(0.998)), level(0.0));
+        float3 refr_rgb = clamp(
+            float3(blur5.r + (tap_r.r - tap0.r), blur5.g, blur5.b + (tap_b.b - tap0.b)),
+            float3(0.0),
+            float3(1.0)
+        );
+        float backdrop_valid = smoothstep(0.01, 0.10, blur5.a);
+        float a_clamped = clamp(in.tint_rgba.a, 0.0, 1.0);
+        float diag_sweep = smoothstep(0.0, 1.0, in.uv.x * 0.45 + in.uv.y * 0.55);
+        float3 glass_ul = in.tint_rgba.rgb * 0.76 + float3(0.02, 0.035, 0.065);
+        float3 glass_br = in.tint_rgba.rgb * 1.16 + float3(0.16, 0.23, 0.34);
+        float3 sweep_tint = mix(glass_ul, glass_br, float3(diag_sweep));
+        float3 effective_backdrop = mix(sweep_tint, refr_rgb, float3(backdrop_valid));
+        float tint_mix = mix(0.34, 0.54, a_clamped);
+        float3 absorbed = mix(effective_backdrop, sweep_tint, float3(tint_mix));
+        float caustic_amp = diag_sweep * 0.10 + lens_edge * (0.045 + in.specular * 0.06);
+        float3 body_rgb = clamp(absorbed + float3(0.76, 0.88, 1.0) * caustic_amp, float3(0.0), float3(1.0));
+        float center_a = mix(0.18, 0.36, a_clamped);
+        float body_a = (center_a + lens_edge * 0.12 * backdrop_valid) * fade_gate;
+        float bevel_band = smoothstep(-1.5, 0.0, d);
+        float rim_profile = bevel_band * (0.35 + 0.65 * bevel_band);
+        float glass_rim_gain = smoothstep(0.04, 0.34, in.border_rgba.a);
+        float bevel_rim = rim_profile * glass_rim_gain;
+        float half_sum = (in.uv.x + in.uv.y) * 0.5;
+        float tl = clamp(1.0 - half_sum, 0.0, 1.0);
+        float br = clamp(half_sum - 0.15, 0.0, 1.0);
+        float fresnel_env = 0.56 + 0.32 * tl + 0.24 * br;
+        float2 q_pos = max(q, float2(0.0));
+        float corner_t = clamp((min(q_pos.x, q_pos.y) / max(r_px, 1.0)) * 1.4, 0.0, 1.0);
+        float disp_prism = (in.uv.x - in.uv.y) * corner_t;
+        float3 base_rim_rgb = mix(float3(0.92, 0.97, 1.0), in.border_rgba.rgb, float3(0.35));
+        float3 prism_shift = float3(-0.08, 0.01, 0.10) * disp_prism + float3(0.02, 0.05, 0.10) * corner_t;
+        float3 rim_rgb = clamp(base_rim_rgb + prism_shift, float3(0.0), float3(1.0));
+        float rim_a = clamp(bevel_rim * fresnel_env * 0.72, 0.0, 0.86) * fade_gate;
+        float body_through_a = body_a * (1.0 - rim_a);
+        float in_a = clamp(rim_a + body_through_a, 0.0, 1.0);
+        float3 fg_inner_premul = rim_rgb * rim_a + body_rgb * body_through_a;
+        float a_fg = in_a * cov;
+        float total_a = clamp(a_fg + a_sh, 0.0, 1.0);
+        float3 premul = fg_inner_premul * cov + float3(0.01, 0.015, 0.03) * a_sh;
+        return float4(clamp(premul / max(total_a, 0.0001), float3(0.0), float3(1.0)), total_a);
+    }
+
+    float4 mixed = mix(in.tint_rgba, in.border_rgba, border_t);
+    if (in.material_kind == 0u) {
+        mixed.rgb *= 1.0 + (0.5 - in.uv.y) * 0.16;
+    } else if (in.material_kind == 3u) {
+        // Material 3: Mica Surface
+        float lift = (1.0 - in.uv.y) * 0.035 + border_t * 0.06;
+        mixed += float4(0.95, 0.97, 1.0, 0.0) * lift;
+    }
+    return float4(clamp(mixed.rgb, float3(0.0), float3(1.0)), clamp(mixed.a, 0.0, 1.0) * cov);
 }
 
 struct GlyphInstanceIn {
@@ -339,6 +484,7 @@ impl MetalBackend {
             metal_ffi::msg_send_ptr(metal_layer, c"setDevice:", device);
             // MTLPixelFormatBGRA8Unorm = 80
             metal_ffi::msg_send_usize(metal_layer, c"setPixelFormat:", 80);
+            metal_ffi::msg_send_bool(metal_layer, c"setOpaque:", false);
 
             let content_view = metal_ffi::msg_send_0(ns_window, c"contentView");
             if !content_view.is_null() {
@@ -701,5 +847,21 @@ mod tests {
         assert!(super::MSL_SHADER_SOURCE.contains("/ 2048.0"));
         assert!(super::MSL_SHADER_SOURCE.contains("mix(uv_min, uv_max, uv)"));
         assert!(super::MSL_SHADER_SOURCE.contains("float4(in.color.rgb, in.color.a * cov)"));
+    }
+
+    #[test]
+    fn msl_sdf_shader_matches_96b_ui_instance_and_canonical_materials() {
+        let src = super::MSL_SHADER_SOURCE;
+        assert!(src.contains("float4 clip_rect;"));
+        assert!(src.contains("uint material_flags;"));
+        assert!(src.contains("float refraction_ior;"));
+        assert!(src.contains("in.material_kind == 1u"));
+        assert!(src.contains("in.material_kind == 2u"));
+        assert!(src.contains("in.material_kind == 3u"));
+        assert!(src.contains("backdrop_tex.sample("));
+        assert!(src.contains("smoothstep(-20.0, -0.5, d)"));
+        assert!(src.contains("0.003"));
+        assert!(src.contains("smoothstep(-1.5, 0.0, d)"));
+        assert!(src.contains("43758.547"));
     }
 }

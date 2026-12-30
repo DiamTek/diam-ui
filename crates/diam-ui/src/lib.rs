@@ -33,7 +33,7 @@ pub mod app;
 
 pub use app::{
     App, AppConfig, DoctorReport, EmbeddedFrameInput, EmbeddedFrameOutput,
-    FLIGHT_RECORDER_CAPACITY, FlightFrame, FlightRecorder,
+    FLIGHT_RECORDER_CAPACITY, FlightFrame, FlightRecorder, InteractiveWindowControl,
 };
 
 /// Commonly used types and traits re-exported for ergonomic imports.
@@ -41,6 +41,9 @@ pub mod prelude {
     pub use crate::app::{App, AppConfig, DoctorReport, EmbeddedFrameInput, EmbeddedFrameOutput};
     pub use diam_ui_core::error::DiamUiError;
     pub use diam_ui_core::geometry::{Color, Constraints, Point, Rect, Size};
+    pub use diam_ui_core::gpu_types::{
+        MATERIAL_ACRYLIC, MATERIAL_LIQUID_GLASS, MATERIAL_MICA, MATERIAL_SOLID,
+    };
     pub use diam_ui_fluent::{FluentTheme, SurfaceMaterial, ThemeMode};
     pub use diam_ui_gpu::HardwareTier;
     pub use diam_ui_hal::{BackdropMode, PowerState};

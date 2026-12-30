@@ -20,10 +20,15 @@
 use diam_ui_core::cull::TileGrid;
 use diam_ui_core::error::DiamUiError;
 use diam_ui_core::geometry::{Color, Rect};
-use diam_ui_core::gpu_types::{GlyphInstance, UiInstance};
+use diam_ui_core::gpu_types::{
+    GlyphInstance, MATERIAL_ACRYLIC, MATERIAL_MICA, SdfInstance, UiInstance,
+};
 use diam_ui_core::integrity::{ShaderBundle, parse_and_verify_shader_bundle};
 use diam_ui_sw::Framebuffer;
-use diam_ui_sw::raster::draw_rounded_rect;
+use diam_ui_sw::raster::{
+    ACRYLIC_MICRO_GRAIN_STRENGTH, AcrylicParams, LiquidGlassParams, draw_acrylic_panel,
+    draw_liquid_glass_full, draw_rounded_rect, kawase_downsample, kawase_upsample,
+};
 
 /// Embedded SHA-256-verified default `.duishader` bundle containing SPIR-V 1.6 modules.
 pub const DEFAULT_SHADER_BUNDLE: &[u8] = include_bytes!("../assets/default.duishader");
@@ -189,7 +194,12 @@ impl RenderBackend for SoftwareBackend {
         self.tiles.begin_frame();
         self.fb.clear(Color::new(0.08, 0.09, 0.12, 1.0));
 
-        for (idx, inst) in optimized.opaque.iter().enumerate() {
+        // Draw surviving instances in two passes matching Vulkan:
+        // Pass 1 renders non-glass instances; Pass 2 captures the rendered
+        // backdrop and draws Liquid Glass instances only when present.
+        let mut draw_order = optimized.opaque;
+        draw_order.sort_by_key(|inst| inst.depth());
+        for (idx, inst) in draw_order.iter().enumerate() {
             let rect = Rect::new(
                 inst.bounds[0],
                 inst.bounds[1],
@@ -199,19 +209,147 @@ impl RenderBackend for SoftwareBackend {
             let hash = u64::try_from(idx)
                 .unwrap_or(0)
                 .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                ^ u64::from(inst.depth_and_rim);
+                ^ u64::from(inst.depth_and_rim)
+                ^ u64::from(inst.material_flags)
+                ^ u64::from(inst.tint_rgba[3].to_bits());
             self.tiles.record_instance(rect, hash);
-            draw_rounded_rect(
-                &mut self.fb,
-                rect,
-                inst.corner_radii[0],
-                Color::new(
+        }
+
+        let pass_partition = vulkan::partition_sdf_passes(&draw_order);
+        let mut blurred_backdrop: Option<Vec<Color>> = None;
+
+        for inst in draw_order
+            .iter()
+            .filter(|inst| !vulkan::is_liquid_glass_instance(inst))
+        {
+            let rect = Rect::new(
+                inst.bounds[0],
+                inst.bounds[1],
+                inst.bounds[2],
+                inst.bounds[3],
+            );
+            let tint = Color::new(
+                inst.tint_rgba[0],
+                inst.tint_rgba[1],
+                inst.tint_rgba[2],
+                inst.tint_rgba[3],
+            );
+            let radius = inst.corner_radii[0];
+            match inst.material_kind() {
+                MATERIAL_ACRYLIC => {
+                    let blur_ref = blurred_backdrop.get_or_insert_with(|| {
+                        let bw = self.fb.width();
+                        let bh = self.fb.height();
+                        let snap = self.fb.snapshot();
+                        let down = kawase_downsample(&snap, bw, bh, 1.5);
+                        kawase_upsample(
+                            &down,
+                            bw.div_ceil(2).max(1),
+                            bh.div_ceil(2).max(1),
+                            bw,
+                            bh,
+                            1.5,
+                        )
+                    });
+                    let rim_active = inst.refraction_ior > 1.01;
+                    let border_arr = if inst.border_rgba[0] != 0.0
+                        || inst.border_rgba[1] != 0.0
+                        || inst.border_rgba[2] != 0.0
+                        || inst.border_rgba[3] != 0.0
+                    {
+                        inst.border_rgba
+                    } else {
+                        SdfInstance::default_border_color(MATERIAL_ACRYLIC, rim_active)
+                    };
+                    draw_acrylic_panel(
+                        &mut self.fb,
+                        blur_ref,
+                        rect,
+                        AcrylicParams {
+                            tint,
+                            border: Color::new(
+                                border_arr[0],
+                                border_arr[1],
+                                border_arr[2],
+                                border_arr[3],
+                            ),
+                            radius,
+                            noise_strength: ACRYLIC_MICRO_GRAIN_STRENGTH,
+                        },
+                    );
+                }
+                MATERIAL_MICA => {
+                    let a = tint.a.clamp(0.0, 1.0);
+                    let lift = 0.035;
+                    draw_rounded_rect(
+                        &mut self.fb,
+                        rect,
+                        radius,
+                        Color::new(
+                            (tint.r + lift).clamp(0.0, 1.0) * a,
+                            (tint.g + lift).clamp(0.0, 1.0) * a,
+                            (tint.b + lift).clamp(0.0, 1.0) * a,
+                            a,
+                        ),
+                    );
+                }
+                _ => {
+                    let a = tint.a.clamp(0.0, 1.0);
+                    draw_rounded_rect(
+                        &mut self.fb,
+                        rect,
+                        radius,
+                        Color::new(tint.r * a, tint.g * a, tint.b * a, a),
+                    );
+                }
+            }
+        }
+
+        if pass_partition.needs_backdrop_blit() {
+            let glass_backdrop = self.fb.snapshot();
+            for inst in draw_order
+                .iter()
+                .filter(|inst| vulkan::is_liquid_glass_instance(inst))
+            {
+                let rect = Rect::new(
+                    inst.bounds[0],
+                    inst.bounds[1],
+                    inst.bounds[2],
+                    inst.bounds[3],
+                );
+                let tint = Color::new(
                     inst.tint_rgba[0],
                     inst.tint_rgba[1],
                     inst.tint_rgba[2],
                     inst.tint_rgba[3],
-                ),
-            );
+                );
+                let ior = if inst.refraction_ior.is_finite() {
+                    inst.refraction_ior.max(1.0)
+                } else {
+                    1.0
+                };
+                let has_border = inst.border_rgba[0] != 0.0
+                    || inst.border_rgba[1] != 0.0
+                    || inst.border_rgba[2] != 0.0
+                    || inst.border_rgba[3] != 0.0;
+                let effective_ior = if has_border && inst.border_rgba[3] < 0.10 {
+                    1.0
+                } else {
+                    ior
+                };
+                let rim_width = if effective_ior > 1.01 { 20.0 } else { 4.0 };
+                draw_liquid_glass_full(
+                    &mut self.fb,
+                    &glass_backdrop,
+                    rect,
+                    LiquidGlassParams {
+                        tint,
+                        radius: inst.corner_radii[0],
+                        ior: effective_ior,
+                        rim_width,
+                    },
+                );
+            }
         }
 
         // Blit R8 glyphs from the built-in 3-band bitmap atlas using bounds-checked coordinates.
@@ -478,5 +616,139 @@ mod tests {
             distinct.insert(*chunk);
         }
         assert_eq!(distinct.len(), 1);
+    }
+
+    #[test]
+    fn software_backend_differentiates_all_four_canonical_materials() {
+        use diam_ui_core::gpu_types::{
+            MATERIAL_ACRYLIC, MATERIAL_LIQUID_GLASS, MATERIAL_MICA, MATERIAL_SOLID, UiInstance,
+        };
+        let mut sw = SoftwareBackend::new(64, 64).unwrap();
+        let mut outputs = Vec::new();
+        for kind in [
+            MATERIAL_SOLID,
+            MATERIAL_LIQUID_GLASS,
+            MATERIAL_ACRYLIC,
+            MATERIAL_MICA,
+        ] {
+            let inst = UiInstance {
+                bounds: [8.0, 8.0, 48.0, 48.0],
+                corner_radii: [8.0; 4],
+                tint_rgba: [0.20, 0.28, 0.42, 0.50],
+                refraction_ior: 1.45,
+                material_flags: UiInstance::pack_material_flags(kind),
+                ..UiInstance::default()
+            };
+            let packet = FramePacket {
+                width: 64,
+                height: 64,
+                swapchain_image: 0,
+                instances: vec![inst],
+                glyphs: Vec::new(),
+            };
+            let _ = sw.render_frame(&packet).unwrap();
+            outputs.push(sw.to_srgb_rgba8());
+        }
+        for i in 0..outputs.len() {
+            for j in (i + 1)..outputs.len() {
+                assert_ne!(
+                    outputs.get(i),
+                    outputs.get(j),
+                    "material {i} and {j} produced identical software output"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn software_backend_handles_edge_radii_1x1_resize_and_mixed_glass_passes() {
+        use diam_ui_core::gpu_types::{MATERIAL_LIQUID_GLASS, MATERIAL_SOLID, UiInstance};
+        let mut sw = SoftwareBackend::new(1, 1).unwrap();
+        let glass = UiInstance {
+            bounds: [4.0, 4.0, 24.0, 24.0],
+            corner_radii: [6.0; 4],
+            tint_rgba: [0.20, 0.28, 0.42, 0.40],
+            refraction_ior: 1.45,
+            material_flags: UiInstance::pack_material_flags(MATERIAL_LIQUID_GLASS),
+            depth_and_rim: 2,
+            ..UiInstance::default()
+        };
+        let solid = UiInstance {
+            bounds: [0.0, 0.0, 32.0, 32.0],
+            corner_radii: [0.0; 4],
+            tint_rgba: [0.95, 0.25, 0.15, 0.90],
+            material_flags: UiInstance::pack_material_flags(MATERIAL_SOLID),
+            depth_and_rim: 1,
+            ..UiInstance::default()
+        };
+
+        // 1x1 minimized-like frame then resize to 32x32.
+        let _ = sw
+            .render_frame(&FramePacket {
+                width: 1,
+                height: 1,
+                swapchain_image: 0,
+                instances: vec![UiInstance {
+                    bounds: [0.0, 0.0, 1.0, 1.0],
+                    corner_radii: [9_999.0; 4],
+                    ..glass
+                }],
+                glyphs: Vec::new(),
+            })
+            .unwrap();
+        sw.resize(32, 32).unwrap();
+
+        // Zero-glass frame.
+        let _ = sw
+            .render_frame(&FramePacket {
+                width: 32,
+                height: 32,
+                swapchain_image: 0,
+                instances: vec![solid],
+                glyphs: Vec::new(),
+            })
+            .unwrap();
+        let solid_only = sw.to_srgb_rgba8();
+        assert_eq!(solid_only.len(), 32 * 32 * 4);
+
+        // Glass-only frame vs mixed Pass 1 + Pass 2 frame.
+        let _ = sw
+            .render_frame(&FramePacket {
+                width: 32,
+                height: 32,
+                swapchain_image: 1,
+                instances: vec![glass],
+                glyphs: Vec::new(),
+            })
+            .unwrap();
+        let glass_only = sw.to_srgb_rgba8();
+        let _ = sw
+            .render_frame(&FramePacket {
+                width: 32,
+                height: 32,
+                swapchain_image: 0,
+                instances: vec![solid, glass],
+                glyphs: Vec::new(),
+            })
+            .unwrap();
+        let mixed = sw.to_srgb_rgba8();
+        assert_ne!(glass_only, mixed);
+
+        // Edge-case radii and 1px widget.
+        for r in [0.0_f32, 1.0, 9_999.0] {
+            let _ = sw
+                .render_frame(&FramePacket {
+                    width: 32,
+                    height: 32,
+                    swapchain_image: 0,
+                    instances: vec![UiInstance {
+                        bounds: [8.0, 8.0, 1.0, 16.0],
+                        corner_radii: [r; 4],
+                        ..glass
+                    }],
+                    glyphs: Vec::new(),
+                })
+                .unwrap();
+        }
     }
 }

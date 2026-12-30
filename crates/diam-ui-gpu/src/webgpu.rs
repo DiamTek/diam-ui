@@ -19,8 +19,154 @@
 //! `WGSL_1_0` / `GLSL_ES_300`, and `BackdropSource::InApp` parity enforcement.
 
 use diam_ui_core::error::DiamUiError;
+use diam_ui_core::gpu_types::{SdfInstance, UiInstance};
 use diam_ui_core::integrity::{ShaderStage, ShaderTarget, parse_and_verify_shader_bundle};
 use diam_ui_hal::wasm::BackdropSource;
+
+/// Canonical WGSL shader matching the 96-byte [`SdfInstance`] layout across all four
+/// material presets (`0 = Solid`, `1 = Liquid Glass`, `2 = Acrylic`, `3 = Mica`).
+pub const WGSL_SDF_SHADER_SOURCE: &str = r"
+struct SdfInstance {
+    rect_ndc: vec4<f32>,
+    fill_color: vec4<f32>,
+    corner_radius: vec4<f32>,
+    border_color: vec4<f32>,
+    params: vec4<f32>,
+    size_and_ior: vec4<f32>,
+};
+
+struct SdfOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) fill_color: vec4<f32>,
+    @location(2) border_color: vec4<f32>,
+    @location(3) params: vec4<f32>,
+    @location(4) size_and_ior: vec4<f32>,
+    @location(5) radius: f32,
+};
+
+@group(0) @binding(0) var backdrop_tex: texture_2d<f32>;
+@group(0) @binding(1) var backdrop_samp: sampler;
+
+@fragment
+fn fs_sdf(in: SdfOut) -> @location(0) vec4<f32> {
+    let size_px = in.size_and_ior.xy;
+    let half_size = size_px * 0.5;
+    let shadow_pad = clamp(in.params.y, 0.0, min(half_size.x, half_size.y) * 0.5);
+    let box_half = half_size - vec2<f32>(shadow_pad);
+    let r = clamp(in.radius, 0.0, min(box_half.x, box_half.y));
+    let p = (in.uv - vec2<f32>(0.5)) * size_px;
+    let q = abs(p) - box_half + vec2<f32>(r);
+    let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+    let cov = 1.0 - smoothstep(-0.75, 0.75, d);
+    let border_w = max(in.params.x, 0.5);
+    let border_t = smoothstep(-border_w - 0.75, -border_w + 0.75, d);
+    let mat_kind = u32(round(clamp(in.params.z, 0.0, 3.0)));
+    if (mat_kind == 2u) {
+        let fade_gate = smoothstep(0.0, 0.15, in.fill_color.a);
+        let a_sh = (1.0 - smoothstep(0.0, 10.0, d)) * 0.24 * (1.0 - cov) * fade_gate;
+        let top_t = 1.0 - in.uv.y;
+        let lum_grad = mix(in.fill_color.rgb * 0.94, in.fill_color.rgb * 1.08 + vec3<f32>(0.025), top_t);
+        let lum_base = lum_grad * 0.97 + vec3<f32>(0.015);
+        let hash = fract(sin(dot(in.pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.547);
+        let interior = 1.0 - smoothstep(-0.5, 0.0, d);
+        let grain = (hash - 0.5) * 0.022 * interior;
+        let rim_gain = clamp(in.border_color.a * 3.0, 0.0, 1.0);
+        let hairline = smoothstep(-1.5, 0.0, d) * (1.0 - in.uv.y * 0.55) * rim_gain;
+        let in_rgb = clamp(lum_base + vec3<f32>(grain) + in.border_color.rgb * (hairline * 0.28), vec3<f32>(0.0), vec3<f32>(1.0));
+        let a_clamped = clamp(in.fill_color.a, 0.0, 1.0);
+        let base_a = mix(a_clamped, mix(0.48, 0.56, a_clamped), 0.25) * fade_gate;
+        let in_a = clamp(base_a + hairline * 0.18 * fade_gate, 0.0, 1.0);
+        let a_fg = in_a * cov;
+        let total_a = clamp(a_fg + a_sh, 0.0, 1.0);
+        let premul = in_rgb * a_fg + vec3<f32>(0.01, 0.015, 0.03) * a_sh;
+        return vec4<f32>(clamp(premul / max(total_a, 0.0001), vec3<f32>(0.0), vec3<f32>(1.0)), total_a);
+    }
+    if (mat_kind == 1u) {
+        let fade_gate = smoothstep(0.0, 0.15, in.fill_color.a);
+        let a_sh = (1.0 - smoothstep(0.0, 12.0, d)) * 0.24 * (1.0 - cov) * fade_gate;
+        let viewport_est = max(vec2<f32>(textureDimensions(backdrop_tex, 0)) * 2.0, vec2<f32>(2.0));
+        let screen_uv = clamp(in.pos.xy / viewport_est, vec2<f32>(0.002), vec2<f32>(0.998));
+        let p_uv = in.uv - vec2<f32>(0.5);
+        let p_uv_len = max(length(p_uv), 0.12);
+        let inward_dir = p_uv * (-1.0 / p_uv_len);
+        let lens_edge = smoothstep(-20.0, -0.5, d);
+        let ior_excess = clamp(in.size_and_ior.w - 1.0, 0.0, 0.6);
+        let refract_amp = 0.020 + ior_excess * 0.015;
+        let uv_base = screen_uv + inward_dir * (lens_edge * refract_amp);
+        let blur_step = vec2<f32>(3.5) / viewport_est;
+        let tap0 = textureSampleLevel(backdrop_tex, backdrop_samp, clamp(uv_base, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        let tap1 = textureSampleLevel(backdrop_tex, backdrop_samp, clamp(uv_base + vec2<f32>(blur_step.x, blur_step.y), vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        let tap2 = textureSampleLevel(backdrop_tex, backdrop_samp, clamp(uv_base + vec2<f32>(-blur_step.x, blur_step.y), vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        let tap3 = textureSampleLevel(backdrop_tex, backdrop_samp, clamp(uv_base + vec2<f32>(blur_step.x, -blur_step.y), vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        let tap4 = textureSampleLevel(backdrop_tex, backdrop_samp, clamp(uv_base + vec2<f32>(-blur_step.x, -blur_step.y), vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        let blur5 = tap0 * 0.36 + (tap1 + tap2 + tap3 + tap4) * 0.16;
+        let disp_vec = inward_dir * (lens_edge * 0.003);
+        let tap_r = textureSampleLevel(backdrop_tex, backdrop_samp, clamp(uv_base + disp_vec, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        let tap_b = textureSampleLevel(backdrop_tex, backdrop_samp, clamp(uv_base - disp_vec, vec2<f32>(0.002), vec2<f32>(0.998)), 0.0);
+        let refr_rgb = clamp(
+            vec3<f32>(blur5.r + (tap_r.r - tap0.r), blur5.g, blur5.b + (tap_b.b - tap0.b)),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0)
+        );
+        let backdrop_valid = smoothstep(0.01, 0.10, blur5.a);
+        let a_clamped = clamp(in.fill_color.a, 0.0, 1.0);
+        let diag_sweep = smoothstep(0.0, 1.0, in.uv.x * 0.45 + in.uv.y * 0.55);
+        let glass_ul = in.fill_color.rgb * 0.76 + vec3<f32>(0.02, 0.035, 0.065);
+        let glass_br = in.fill_color.rgb * 1.16 + vec3<f32>(0.16, 0.23, 0.34);
+        let sweep_tint = mix(glass_ul, glass_br, vec3<f32>(diag_sweep));
+        let effective_backdrop = mix(sweep_tint, refr_rgb, vec3<f32>(backdrop_valid));
+        let tint_mix = mix(0.34, 0.54, a_clamped);
+        let absorbed = mix(effective_backdrop, sweep_tint, vec3<f32>(tint_mix));
+        let caustic_amp = diag_sweep * 0.10 + lens_edge * (0.045 + in.params.w * 0.06);
+        let body_rgb = clamp(absorbed + vec3<f32>(0.76, 0.88, 1.0) * caustic_amp, vec3<f32>(0.0), vec3<f32>(1.0));
+        let center_a = mix(0.18, 0.36, a_clamped);
+        let body_a = (center_a + lens_edge * 0.12 * backdrop_valid) * fade_gate;
+        let bevel_band = smoothstep(-1.5, 0.0, d);
+        let rim_profile = bevel_band * (0.35 + 0.65 * bevel_band);
+        let glass_rim_gain = smoothstep(0.04, 0.34, in.border_color.a);
+        let bevel_rim = rim_profile * glass_rim_gain;
+        let half_sum = (in.uv.x + in.uv.y) * 0.5;
+        let tl = clamp(1.0 - half_sum, 0.0, 1.0);
+        let br = clamp(half_sum - 0.15, 0.0, 1.0);
+        let fresnel_env = 0.56 + 0.32 * tl + 0.24 * br;
+        let q_pos = max(q, vec2<f32>(0.0));
+        let corner_t = clamp((min(q_pos.x, q_pos.y) / max(r, 1.0)) * 1.4, 0.0, 1.0);
+        let disp_prism = (in.uv.x - in.uv.y) * corner_t;
+        let base_rim_rgb = mix(vec3<f32>(0.92, 0.97, 1.0), in.border_color.rgb, vec3<f32>(0.35));
+        let prism_shift = vec3<f32>(-0.08, 0.01, 0.10) * disp_prism + vec3<f32>(0.02, 0.05, 0.10) * corner_t;
+        let rim_rgb = clamp(base_rim_rgb + prism_shift, vec3<f32>(0.0), vec3<f32>(1.0));
+        let rim_a = clamp(bevel_rim * fresnel_env * 0.72, 0.0, 0.86) * fade_gate;
+        let body_through_a = body_a * (1.0 - rim_a);
+        let in_a = clamp(rim_a + body_through_a, 0.0, 1.0);
+        let fg_inner_premul = rim_rgb * rim_a + body_rgb * body_through_a;
+        let a_fg = in_a * cov;
+        let total_a = clamp(a_fg + a_sh, 0.0, 1.0);
+        let premul = fg_inner_premul * cov + vec3<f32>(0.01, 0.015, 0.03) * a_sh;
+        return vec4<f32>(clamp(premul / max(total_a, 0.0001), vec3<f32>(0.0), vec3<f32>(1.0)), total_a);
+    }
+    var mixed = mix(in.fill_color, in.border_color, border_t);
+    if (mat_kind == 0u) {
+        mixed = vec4<f32>(mixed.rgb * (1.0 + (0.5 - in.uv.y) * 0.16), mixed.a);
+    } else if (mat_kind == 3u) {
+        let lift = (1.0 - in.uv.y) * 0.035 + border_t * 0.06;
+        mixed += vec4<f32>(0.95, 0.97, 1.0, 0.0) * lift;
+    }
+    return vec4<f32>(clamp(mixed.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(mixed.a, 0.0, 1.0) * cov);
+}
+";
+
+/// Encodes a slice of [`UiInstance`]s into canonical 96-byte [`SdfInstance`] records
+/// for WebGPU storage/uniform buffer upload.
+#[must_use]
+pub fn encode_sdf_instances(instances: &[UiInstance], width: u32, height: u32) -> Vec<SdfInstance> {
+    #[allow(clippy::cast_precision_loss)]
+    let (fw, fh) = (width.max(1) as f32, height.max(1) as f32);
+    instances
+        .iter()
+        .map(|inst| SdfInstance::from_ui_instance(inst, fw, fh))
+        .collect()
+}
 
 /// Browser rendering backend tier ordered from fastest to universal fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,5 +402,39 @@ mod tests {
             Ok(glsl.as_slice())
         );
         assert!(extract_wgsl_payload(&bundle, ShaderStage::Compute).is_err());
+    }
+
+    #[test]
+    fn wgsl_sdf_encoder_preserves_canonical_materials_and_alpha() {
+        use diam_ui_core::gpu_types::{
+            MATERIAL_ACRYLIC, MATERIAL_LIQUID_GLASS, MATERIAL_MICA, MATERIAL_SOLID, UiInstance,
+        };
+        let instances = [
+            MATERIAL_SOLID,
+            MATERIAL_LIQUID_GLASS,
+            MATERIAL_ACRYLIC,
+            MATERIAL_MICA,
+        ]
+        .map(|kind| UiInstance {
+            bounds: [10.0, 20.0, 180.0, 96.0],
+            corner_radii: [12.0; 4],
+            tint_rgba: [0.2, 0.25, 0.35, 0.42],
+            refraction_ior: 1.45,
+            material_flags: UiInstance::pack_material_flags(kind),
+            ..UiInstance::default()
+        });
+        let encoded = super::encode_sdf_instances(&instances, 1280, 720);
+        assert_eq!(encoded.len(), 4);
+        for (idx, sdf) in encoded.iter().enumerate() {
+            assert_eq!(sdf.material_kind(), u32::try_from(idx).unwrap_or(0));
+            assert!((sdf.fill_color[3] - 0.42).abs() < 1e-6);
+        }
+        assert!(super::WGSL_SDF_SHADER_SOURCE.contains("mat_kind == 1u"));
+        assert!(super::WGSL_SDF_SHADER_SOURCE.contains("mat_kind == 2u"));
+        assert!(super::WGSL_SDF_SHADER_SOURCE.contains("mat_kind == 3u"));
+        assert!(super::WGSL_SDF_SHADER_SOURCE.contains("textureSampleLevel(backdrop_tex"));
+        assert!(super::WGSL_SDF_SHADER_SOURCE.contains("smoothstep(-20.0, -0.5, d)"));
+        assert!(super::WGSL_SDF_SHADER_SOURCE.contains("0.003"));
+        assert!(super::WGSL_SDF_SHADER_SOURCE.contains("smoothstep(-1.5, 0.0, d)"));
     }
 }

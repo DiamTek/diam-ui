@@ -38,18 +38,38 @@ pub enum ThemeMode {
     Light,
 }
 
-/// Optical surface material preset.
+/// Optical surface material preset aligned with canonical GPU material IDs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
 pub enum SurfaceMaterial {
-    /// Opaque solid surface.
-    Solid,
-    /// Desktop-tinted Mica backdrop.
-    Mica,
-    /// 4-layer Dual-Kawase Acrylic material.
+    /// Opaque solid surface (`MATERIAL_SOLID = 0`).
+    Solid = diam_ui_core::gpu_types::MATERIAL_SOLID,
+    /// Refractive hollow-rim Liquid Glass material (`MATERIAL_LIQUID_GLASS = 1`).
+    LiquidGlass = diam_ui_core::gpu_types::MATERIAL_LIQUID_GLASS,
+    /// 4-layer Dual-Kawase Acrylic material (`MATERIAL_ACRYLIC = 2`).
     #[default]
-    Acrylic,
-    /// Refractive hollow-rim Liquid Glass material.
-    LiquidGlass,
+    Acrylic = diam_ui_core::gpu_types::MATERIAL_ACRYLIC,
+    /// Desktop-tinted Mica backdrop (`MATERIAL_MICA = 3`).
+    Mica = diam_ui_core::gpu_types::MATERIAL_MICA,
+}
+
+impl SurfaceMaterial {
+    /// Returns the canonical GPU `material_kind` identifier (`0..=3`).
+    #[must_use]
+    pub const fn material_kind(self) -> u32 {
+        self as u32
+    }
+
+    /// Maps a canonical GPU `material_kind` identifier (`0..=3`) back to a [`SurfaceMaterial`].
+    #[must_use]
+    pub const fn from_material_kind(kind: u32) -> Self {
+        match kind & diam_ui_core::gpu_types::MATERIAL_KIND_MASK {
+            diam_ui_core::gpu_types::MATERIAL_SOLID => Self::Solid,
+            diam_ui_core::gpu_types::MATERIAL_LIQUID_GLASS => Self::LiquidGlass,
+            diam_ui_core::gpu_types::MATERIAL_ACRYLIC => Self::Acrylic,
+            _ => Self::Mica,
+        }
+    }
 }
 
 /// Complete optical token palette for Fluent 2 and Liquid Glass rendering.
@@ -225,10 +245,28 @@ fn extract_json_f32(src: &str, key: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DUITHEME_MAX_DEPTH, ThemeMode, WCAG_AA_RATIO, ensure_aa_contrast, parse_duitheme_json,
+        DUITHEME_MAX_DEPTH, SurfaceMaterial, ThemeMode, WCAG_AA_RATIO, ensure_aa_contrast,
+        parse_duitheme_json,
     };
     use alloc::string::String;
     use diam_ui_core::geometry::Color;
+    use diam_ui_core::gpu_types::{
+        MATERIAL_ACRYLIC, MATERIAL_LIQUID_GLASS, MATERIAL_MICA, MATERIAL_SOLID,
+    };
+
+    #[test]
+    fn surface_material_matches_canonical_material_ids() {
+        let cases = [
+            (SurfaceMaterial::Solid, MATERIAL_SOLID),
+            (SurfaceMaterial::LiquidGlass, MATERIAL_LIQUID_GLASS),
+            (SurfaceMaterial::Acrylic, MATERIAL_ACRYLIC),
+            (SurfaceMaterial::Mica, MATERIAL_MICA),
+        ];
+        for (mat, id) in cases {
+            assert_eq!(mat.material_kind(), id);
+            assert_eq!(SurfaceMaterial::from_material_kind(id), mat);
+        }
+    }
 
     #[test]
     fn wcag_aa_contrast_guard_adjusts_illegible_foreground() {

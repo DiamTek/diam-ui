@@ -116,6 +116,14 @@ pub struct Card {
     pub material: SurfaceMaterial,
 }
 
+impl Card {
+    /// Returns the canonical GPU `material_kind` identifier for this card.
+    #[must_use]
+    pub const fn material_kind(&self) -> u32 {
+        self.material.material_kind()
+    }
+}
+
 /// Flat 4-layer Fluent 2 Acrylic panel.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AcrylicPanel {
@@ -123,6 +131,14 @@ pub struct AcrylicPanel {
     pub tint_opacity: f32,
     /// Corner radius in logical pixels.
     pub corner_radius: f32,
+}
+
+impl AcrylicPanel {
+    /// Returns the canonical GPU `material_kind` identifier (`MATERIAL_ACRYLIC = 2`).
+    #[must_use]
+    pub const fn material_kind(&self) -> u32 {
+        diam_ui_core::gpu_types::MATERIAL_ACRYLIC
+    }
 }
 
 /// Refractive hollow-rim Liquid Glass card enforcing non-recursive glass-on-glass
@@ -149,6 +165,12 @@ impl LiquidGlassCard {
             effective_material,
             rim_width,
         }
+    }
+
+    /// Returns the canonical GPU `material_kind` identifier for the effective material.
+    #[must_use]
+    pub const fn material_kind(&self) -> u32 {
+        self.effective_material.material_kind()
     }
 }
 
@@ -324,10 +346,13 @@ mod tests {
 
     #[test]
     fn liquid_glass_card_forbids_recursive_glass_stacking() {
+        use diam_ui_core::gpu_types::{MATERIAL_ACRYLIC, MATERIAL_LIQUID_GLASS};
         let root = LiquidGlassCard::new(false, 12.0);
         assert_eq!(root.effective_material, SurfaceMaterial::LiquidGlass);
+        assert_eq!(root.material_kind(), MATERIAL_LIQUID_GLASS);
         let nested = LiquidGlassCard::new(true, 12.0);
         assert_eq!(nested.effective_material, SurfaceMaterial::Acrylic);
+        assert_eq!(nested.material_kind(), MATERIAL_ACRYLIC);
     }
 
     #[test]

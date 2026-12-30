@@ -23,6 +23,21 @@ use diam_ui_gpu::HardwareTier;
 use diam_ui_hal::BackdropMode;
 use diam_ui_hal::a11y::active_a11y_bridge_name;
 
+/// Mutable window appearance state passed to [`App::run_interactive_window`] callbacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InteractiveWindowControl {
+    /// Active theme polarity synchronized with native window chrome/DWM dark mode.
+    pub theme: ThemeMode,
+    /// Active OS backdrop mode synchronized with native window DWM backdrop state.
+    pub backdrop: BackdropMode,
+    /// `true` when the native window is currently maximized.
+    pub maximized: bool,
+    /// Optional caption action requested by the callback to run after frame submission.
+    pub pending_action: Option<diam_ui_hal::WindowAction>,
+    /// Optional idle redraw interval in milliseconds (for periodic animations such as caret blink).
+    pub redraw_after_ms: Option<u64>,
+}
+
 /// Capacity of the in-memory [`FlightRecorder`] ring buffer.
 pub const FLIGHT_RECORDER_CAPACITY: usize = 1_024;
 
@@ -160,7 +175,6 @@ impl App {
     /// # Errors
     ///
     /// Returns [`DiamUiError`] if window creation, GPU initialization, or frame rendering fails.
-    #[allow(clippy::too_many_lines)]
     pub fn run_interactive<F>(self, mut build_frame: F) -> Result<FlightRecorder, DiamUiError>
     where
         F: FnMut(
@@ -175,6 +189,37 @@ impl App {
             Vec<diam_ui_core::gpu_types::GlyphInstance>,
         ),
     {
+        self.run_interactive_window(|events, w, h, frame_idx, last_stats, backend_name, _win| {
+            build_frame(events, w, h, frame_idx, last_stats, backend_name)
+        })
+    }
+
+    /// Opens a live platform window and runs an interactive event/render loop until close,
+    /// allowing the callback to update [`InteractiveWindowControl`] (`theme` / `backdrop`)
+    /// live on the native window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DiamUiError`] if window creation, GPU initialization, or frame rendering fails.
+    #[allow(clippy::too_many_lines)]
+    pub fn run_interactive_window<F>(
+        self,
+        mut build_frame: F,
+    ) -> Result<FlightRecorder, DiamUiError>
+    where
+        F: FnMut(
+            &[diam_ui_hal::InputEvent],
+            u32,
+            u32,
+            u64,
+            &diam_ui_gpu::FrameStats,
+            &str,
+            &mut InteractiveWindowControl,
+        ) -> (
+            Vec<diam_ui_core::gpu_types::UiInstance>,
+            Vec<diam_ui_core::gpu_types::GlyphInstance>,
+        ),
+    {
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {
             use diam_ui_gpu::{FrameStats, RenderBackend};
@@ -184,7 +229,22 @@ impl App {
             let mut recorder = FlightRecorder::new();
             let mut gpu = diam_ui_gpu::GpuContext::new(width, height, true)?;
             let last_stats = FrameStats::default();
-            let (instances, glyphs) = build_frame(&[], width, height, 0, &last_stats, "Software");
+            let mut win_ctrl = InteractiveWindowControl {
+                theme: self.config.theme,
+                backdrop: self.config.backdrop,
+                maximized: false,
+                pending_action: None,
+                redraw_after_ms: None,
+            };
+            let (instances, glyphs) = build_frame(
+                &[],
+                width,
+                height,
+                0,
+                &last_stats,
+                "Software",
+                &mut win_ctrl,
+            );
             let packet = diam_ui_gpu::FramePacket {
                 width,
                 height,
@@ -219,6 +279,15 @@ impl App {
             #[cfg(target_os = "linux")]
             let mut window = diam_ui_hal::x11::X11Window::new(&win_cfg)?;
 
+            window.set_dark_mode(self.config.theme == ThemeMode::Dark);
+            let mut win_ctrl = InteractiveWindowControl {
+                theme: self.config.theme,
+                backdrop: self.config.backdrop,
+                maximized: window.is_maximized(),
+                pending_action: None,
+                redraw_after_ms: None,
+            };
+
             let (mut width, mut height) = window.physical_size();
             let handle = window.native_handle();
             let mut gpu = GpuContext::new_with_handle(width.max(1), height.max(1), handle, true)?;
@@ -231,6 +300,7 @@ impl App {
             let mut frame_index: u64 = 0;
             let mut last_stats = FrameStats::default();
             let mut dirty = true;
+            let mut last_render_instant = std::time::Instant::now();
 
             loop {
                 let events = window.poll_events();
@@ -263,7 +333,17 @@ impl App {
                 if should_close {
                     break;
                 }
+                let (live_w, live_h) = window.physical_size();
+                if live_w > 0 && live_h > 0 && (live_w != width || live_h != height) {
+                    width = live_w;
+                    height = live_h;
+                    let _ = gpu.resize(width, height);
+                    dirty = true;
+                }
                 if (dirty || has_input) && width > 0 && height > 0 {
+                    let prev_ctrl = win_ctrl;
+                    win_ctrl.maximized = window.is_maximized();
+                    win_ctrl.pending_action = None;
                     let (instances, glyphs) = build_frame(
                         &events,
                         width,
@@ -271,7 +351,17 @@ impl App {
                         frame_index,
                         &last_stats,
                         backend_name,
+                        &mut win_ctrl,
                     );
+                    if win_ctrl.theme != prev_ctrl.theme {
+                        window.set_dark_mode(win_ctrl.theme == ThemeMode::Dark);
+                    }
+                    if win_ctrl.backdrop != prev_ctrl.backdrop {
+                        window.set_backdrop_mode(win_ctrl.backdrop);
+                    }
+                    if let Some(action) = win_ctrl.pending_action.take() {
+                        window.perform_window_action(action);
+                    }
                     let packet = FramePacket {
                         width,
                         height,
@@ -291,7 +381,14 @@ impl App {
                     });
                     frame_index = frame_index.saturating_add(1);
                     dirty = false;
+                    last_render_instant = std::time::Instant::now();
                 } else {
+                    if let Some(wait_ms) = win_ctrl.redraw_after_ms
+                        && last_render_instant.elapsed()
+                            >= std::time::Duration::from_millis(wait_ms)
+                    {
+                        dirty = true;
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(8));
                 }
             }
@@ -306,6 +403,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`DiamUiError`] if window creation, GPU initialization, or frame rendering fails.
+    #[allow(clippy::too_many_lines)]
     pub fn run_scene<F>(self, root: F) -> Result<FlightRecorder, DiamUiError>
     where
         F: FnOnce(
@@ -358,6 +456,7 @@ impl App {
             #[cfg(target_os = "linux")]
             let mut window = diam_ui_hal::x11::X11Window::new(&win_cfg)?;
 
+            window.set_dark_mode(self.config.theme == ThemeMode::Dark);
             let (mut width, mut height) = window.physical_size();
             let handle = window.native_handle();
             let mut gpu = GpuContext::new_with_handle(width.max(1), height.max(1), handle, true)?;

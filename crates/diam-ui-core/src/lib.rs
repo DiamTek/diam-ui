@@ -37,7 +37,10 @@ pub use dirty::DirtyFlags;
 pub use error::DiamUiError;
 pub use frame_arena::{FrameArena, INITIAL_FRAME_ARENA_CAPACITY, MAX_FRAME_ARENA_CAPACITY};
 pub use geometry::{Color, Constraints, Point, Rect, Size};
-pub use gpu_types::{GlyphInstance, UiInstance};
+pub use gpu_types::{
+    GlyphInstance, MATERIAL_ACRYLIC, MATERIAL_KIND_MASK, MATERIAL_KIND_SHIFT,
+    MATERIAL_LIQUID_GLASS, MATERIAL_MICA, MATERIAL_SOLID, SdfInstance, UiInstance,
+};
 pub use integrity::{
     SHADER_BUNDLE_MAGIC, SHADER_BUNDLE_VERSION, SHADER_ENTRY_SIZE, SHADER_HEADER_SIZE,
     ShaderBundle, ShaderBundleHeader, ShaderEntry, ShaderStage, ShaderTarget, crc32c,

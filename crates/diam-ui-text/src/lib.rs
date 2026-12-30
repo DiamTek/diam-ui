@@ -34,8 +34,8 @@ pub use atlas::{
 };
 pub use builtin_font::{
     ATLAS_CELL_SIZE, ATLAS_GRID_COLS, GLYPH_ADVANCE, GLYPH_H, GLYPH_W, band_char_advance,
-    band_kern_advance, center_text_y, emit_text_glyphs, fill_builtin_atlas_r8, glyph_atlas_xy,
-    measure_text_width,
+    band_kern_advance, center_text_y, emit_caption_icon_glyph, emit_text_glyphs,
+    fill_builtin_atlas_r8, glyph_atlas_xy, measure_text_width,
 };
 pub use parser::{
     FontFace, GlyphMetrics, GlyphOutline, MAX_COMPOUND_DEPTH, MAX_CONTOUR_POINTS, OutlinePoint,
